@@ -73,7 +73,7 @@ msg_built1_pe:  .asciz "Built structural Windows PE32+ binary `"
 msg_dbg_ok:     .asciz "Appended ELF64 symbols + DWARF v4 .debug_line (-g).\n"
 
 msg_usage:
-    .ascii "Axiom v6.0.0 — Pure x86-64 Machine-Language Compiler (Zero Rust, Zero C, Zero libc)\n\n"
+    .ascii "Axiom v7.0.0 — Pure Assembly Machine-Language Compiler (Zero Rust, Zero C, Zero libc)\n\n"
     .ascii "USAGE:\n"
     .ascii "  ./axiom build <file.ax> [-o out] [--target x86_64|arm64|wasm|macho|pe] [-g] [--codeinfo path]\n"
     .ascii "  ./axiom build-obj <file.ax> [-o out.o]               Emit ELF64 ET_REL object (extern \"C\" FFI)\n"
@@ -90,7 +90,7 @@ msg_usage:
     .ascii "  ./axiom --version                                    Show compiler version\n"
     .byte 0
 
-msg_ver:        .asciz "axiom 6.0.0 (pure x86-64 asm, x86-64/ARM64/WASM struct+enum+match+generics, OS threads/epoll/HTTP, extern C FFI ET_REL, DWARF v4 -g, LSP v5, 5 targets)\n"
+msg_ver:        .asciz "axiom 7.0.0 (pure x86-64+ARM64 asm, dyn traits/closures, AES-128-GCM/TLS 1.3/X.509 DER, OS threads/epoll/HTTP, C FFI ET_REL, DWARF v4 -g, native AArch64 host compiler)\n"
 msg_read_err:   .asciz "Error: failed to read input file.\n"
 msg_cycle_err:  .asciz "Error: circular import detected in module dependency graph.\n"
 msg_built1:     .asciz "Built standalone x86-64 ELF64 binary `"

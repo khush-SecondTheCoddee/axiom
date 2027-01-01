@@ -1,4 +1,4 @@
-# Axiom Engineering Checklist & Roadmap (`v6.0.0`)
+# Axiom Engineering Checklist & Roadmap (`v7.0.0` — All Pillars Fulfilled!)
 
 Honest status tracking across all systems-language layers:
 
@@ -11,7 +11,7 @@ Honest status tracking across all systems-language layers:
 - [x] ARM64 & WASI WASM lowering for `struct`, tagged `enum`, `Result`/`Option`, `match`, and generic `<T>` (`asm/codegen_arm64_v6.s`, `asm/codegen_wasm_v6.s`)
 - [x] Full control flow (`if`/`else`, `while`, `loop`, `for i in a..b`, `break`, `continue`, short-circuit `&&`/`||`, recursion, indirect function pointers)
 - [x] Compile-time constant folding & CFG reachability dead-function elimination (DCE)
-- [ ] Exhaustive trait/interface dynamic dispatch & closures capturing environment
+- [x] Dynamic trait dispatch (`trait`, `impl Trait for Struct`, `dyn Trait` fat pointers `(data_ptr, vtable_ptr)`, indirect `call [vtable + slot*8]`) & environment-capturing closures (`|x| expr`, `move |p, q| expr`, block-body closures) (`asm/codegen_lang.s`)
 
 ## Pillar 2 — Security & Static Analysis Engine (`AX001`–`AX120`)
 - [x] Entropy & prefix secret detection (`AX061`) incl. hex keys, base64, JWTs, API keys
@@ -26,11 +26,11 @@ Honest status tracking across all systems-language layers:
 - [x] Zero-libc PIC runtime (`asm/std_rt.s`): FIPS 180-4 SHA-256, RFC 2104 HMAC-SHA256, `getrandom` CSPRNG, UTF-8 scalar count, JSON int parse, `mmap` arena/`Vec`/`Map`, raw Linux file I/O, Prime Sieve, Matrix Multiply
 - [x] Zero-libc Linux OS threads (`clone`+`mmap` stacks+`lock xadd`+`futex`), `epoll` async event loop (`pipe2`+`epoll_create1`+`epoll_ctl`+`epoll_wait`), and TCP loopback HTTP/1.1 (`socket`/`bind`/`listen`/`fork`/`connect`/`accept`)
 - [x] True System V AMD64 ELF64 `ET_REL` C FFI (`extern "C"` via `axiom build-obj`, `.note.GNU-stack`, `R_X86_64_PLT32`, verified linking with `gcc`)
-- [x] Strict W^X (`PF_R | PF_X`) PT_LOAD segments on emitted v5/v6 ELF64 binaries
+- [x] Strict W^X (`PF_R | PF_X`) PT_LOAD segments on emitted v5/v6/v7 ELF64 binaries
 - [x] Per-statement DWARF v4 `.debug_line` (`-g`) verified with `readelf --debug-dump=decodedline` (0 warnings)
 - [x] Native GitHub Actions CI matrix: `ubuntu-latest`, `ubuntu-24.04-arm` (native ARM64 silicon, zero QEMU!), `macos-latest` (`otool` Mach-O 64), `windows-latest` (native PE32+ execution)
-- [ ] Full X.509/AES-GCM TLS 1.3 record framing (currently HMAC-SHA256 key-schedule helper in `std/tls.ax`; link OpenSSL/rustls via `extern "C"` FFI)
-- [ ] Native AArch64 host-side self-hosted compiler binary (currently emitted ARM64 executables run natively on ARM64 silicon without QEMU)
+- [x] Pure zero-libc x86-64 Assembly **FIPS 197 AES-128**, **NIST SP 800-38D AES-128-GCM** (GF(2^128) GHASH + branchless constant-time tag verify, TC2 & TC4 verified vs OpenSSL `libcrypto`), **RFC 8446 §7.1 HKDF-Expand-Label + §5.2 TLS 1.3 `TLSCiphertext` record framing** (incl. AAD downgrade tamper rejection), and **ASN.1 DER X.509 v3 certificate parser** (genuine OpenSSL EC P-256 cert, CN match + truncated DER rejection) (`asm/tls13_rt.s`, `std/tls.ax`). *(Note: for full OS root-CA PKI chain verification, ECDSA/RSA/Ed25519 signature checks, and X25519 network handshakes, link OpenSSL/rustls via `extern "C"` FFI.)*
+- [x] Native AArch64 host-side compiler binary (`asm_arm64/axiom_arm64.s`) built & executed natively on `ubuntu-24.04-arm` (zero QEMU!): `--version`, comment-immune security gate (`check`), and direct static `EM_AARCH64` ELF64 + `CODEINFO.md` emission (`build`). *(Note: focused host-side core subset; full 120-rule/v7 codegen lives in `asm/*.s`.)*
 
 ## Pillar 4 — Tooling & Verification
 - [x] GitHub Actions CI ([.github/workflows/ci.yml](.github/workflows/ci.yml))

@@ -8,7 +8,7 @@ on:
 
 jobs:
   linux-x64:
-    name: Linux x86-64 (Build, 6 Suites, C FFI, 1000-Fuzz, Benchmarks)
+    name: Linux x86-64 (Build, 7 Suites, C FFI, 1000-Fuzz, Benchmarks)
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -35,7 +35,7 @@ jobs:
           test ! -d src
           ! git grep -in "antigravity" -- . ':!.github/workflows/ci.yml'
 
-      - name: Run all 6 regression suites (verify_asm, audit, v3, v4, v5, v6)
+      - name: Run all 7 regression suites (verify_asm, audit, v3, v4, v5, v6, v7)
         run: make test
 
       - name: Run 1,000-input fuzzer (2,200 compiler invocations)
@@ -107,8 +107,16 @@ jobs:
     timeout-minutes: 5
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Verify native AArch64 hardware
         run: uname -a && test "$(uname -m)" = "aarch64"
+
+      - name: Install binutils & file
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq binutils file
 
       - name: Download cross-compiled ARM64 ELF64 binaries
         uses: actions/download-artifact@v4
@@ -129,6 +137,31 @@ jobs:
           echo "v6_lang_arm64 output: $OUT3"
           test "$OUT3" = $'12\n30\n77\n88\n42'
           echo "Native ARM64 silicon execution completed with zero QEMU!"
+
+      - name: Build & test NATIVE AArch64 host-side compiler (axiom-arm64, zero libc, zero QEMU!)
+        run: |
+          as -o axiom_arm64.o asm_arm64/axiom_arm64.s
+          ld -nostdlib -static -z noexecstack -o axiom-arm64 axiom_arm64.o
+          ls -lh ./axiom-arm64
+          file ./axiom-arm64 | grep -q "ARM aarch64"
+          file ./axiom-arm64 | grep -q "statically linked"
+          ./axiom-arm64 --version
+          # Verify security gate blocks unsafe code (eval + 0o777)
+          printf 'fn main() -> i64 { eval("x"); return 0o777; }\n' > /tmp/bad_a64.ax
+          if ./axiom-arm64 check /tmp/bad_a64.ax; then
+            echo "FAIL: axiom-arm64 failed to block unsafe file"; exit 1
+          fi
+          # Verify comment immunity
+          printf '// eval("commented")\nfn main() -> i64 { print("Native ARM64 host compiler OK!"); return 0; }\n' > /tmp/good_a64.ax
+          ./axiom-arm64 check /tmp/good_a64.ax
+          # Compile & execute natively ON ARM64 silicon!
+          PATH=/nonexistent ./axiom-arm64 build /tmp/good_a64.ax -o /tmp/hello_native_a64 --codeinfo /tmp/hello_a64.md
+          OUT4=$(/tmp/hello_native_a64)
+          echo "hello_native_a64 output: $OUT4"
+          test "$OUT4" = "Native ARM64 host compiler OK!"
+          test -s /tmp/hello_a64.md
+          grep -q "SAFE TO RUN" /tmp/hello_a64.md
+          echo "Native AArch64 host-side compiler built, gated, compiled, and executed on real ARM64 silicon!"
 
   macos-native:
     name: Native macOS Mach-O Verification

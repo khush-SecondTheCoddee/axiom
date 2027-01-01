@@ -55,6 +55,7 @@ RT_OFF_VECSUM:  .skip 8
 RT_OFF_THREADS: .skip 8
 RT_OFF_EPOLL:   .skip 8
 RT_OFF_HTTP:    .skip 8
+RT_OFF_TLS13:   .skip 8
 
 # Exported LINE_MAP for asm/debug_elf.s (-g DWARF v4 .debug_line)
 .global V5_LINE_COUNT, V5_LINE_MAP
@@ -92,13 +93,35 @@ V5_NEXT_REG:    .skip 8
 V5_LP_SP:       .skip 8
 V5_LP:          .skip V5_MAX_LP * 160
 
+.equ V5_MAX_TR, 16
+.equ V5_MAX_VT, 32
+.equ V5_MAX_CL, 32
+
+# Traits: 256B each: name[32], method_cnt(8), methods[8*24] (name[24])
+V5_TR_CNT:      .skip 8
+V5_TR:          .skip V5_MAX_TR * 256
+
+# Trait impl vtables: 128B each: trait_idx(8), struct_idx(8), fn_idxs[8*8]
+V5_VT_CNT:      .skip 8
+V5_VT:          .skip V5_MAX_VT * 128
+
+# Closures: 512B each:
+#   +0: fn_idx, +8: param_cnt, +16: cap_cnt, +24: body_start, +32: body_end,
+#   +40: cap_names[8*32], +296: param_names[4*32], +424: is_block(8)
+V5_CL_CNT:      .skip 8
+V5_CL:          .skip V5_MAX_CL * 512
+
 V5_TOK_CNT:     .skip 8
 V5_TOK_POS:     .skip 8
 V5_CUR_EXPR_STR: .skip 8           # 1 if last compiled expr produced a string (rax=ptr, rdx=len)
 V5_CUR_EXPR_ST:  .skip 8           # >=0 if last expr is a struct idx
 V5_CUR_EXPR_FP:  .skip 8           # 1 if last expr is a function ptr
+V5_CUR_EXPR_TR:  .skip 8           # >=0 if last expr is a dyn Trait fat ptr (trait_idx)
+V5_CUR_EXPR_CL:  .skip 8           # 1 if last expr is a closure env ptr
 V5_LAST_STR_LEN: .skip 8
 V5_IMPL_STRUCT:  .skip 32
+V5_IMPL_TRAIT:   .skip 32
+V5_IMPL_TR_IDX:  .skip 8
 V5_TMP1:        .skip 128
 V5_TMP2:        .skip 128
 V5_TMP_PATH:    .skip 256
@@ -109,6 +132,9 @@ V5_NEED_DATA:   .skip 8            # emit static scratch? (we use stack/mmap!)
 v5k_struct:     .asciz "struct"
 v5k_enum:       .asciz "enum"
 v5k_impl:       .asciz "impl"
+v5k_trait:      .asciz "trait"
+v5k_dyn:        .asciz "dyn"
+v5k_move:       .asciz "move"
 v5k_fn:         .asciz "fn"
 v5k_pub:        .asciz "pub"
 v5k_let:        .asciz "let"
@@ -154,6 +180,9 @@ v5k_map_get:    .asciz "map_get"
 v5k_threads:    .asciz "thread_parallel_sum"
 v5k_epoll:      .asciz "epoll_async_echo"
 v5k_http:       .asciz "http_loopback_status"
+v5k_gcm_test:   .asciz "aes128_gcm_self_test"
+v5k_tls13_rt:   .asciz "tls13_record_roundtrip"
+v5k_x509_ver:   .asciz "x509_der_verify"
 v5k_ok:         .asciz "Ok"
 v5k_err:        .asciz "Err"
 v5k_some:       .asciz "Some"
@@ -190,11 +219,15 @@ v5p_bang:       .asciz "!"
 v5p_fat:        .asciz "=>"
 v5p_arrow:      .asciz "->"
 v5p_amp:        .asciz "&"
+v5p_pipe:       .asciz "|"
 
 # Keywords that trigger v5 full-language compilation in compile_ax_to_elf64
 v5_trig_struct: .asciz "struct "
 v5_trig_enum:   .asciz "enum "
 v5_trig_impl:   .asciz "impl "
+v5_trig_trait:  .asciz "trait "
+v5_trig_dyn:    .asciz "dyn "
+v5_trig_pipe:   .asciz "|"
 v5_trig_match:  .asciz "match "
 v5_trig_while:  .asciz "while "
 v5_trig_loop:   .asciz "loop {"
@@ -219,6 +252,9 @@ v5_trig_if:     .asciz "if "
 v5_trig_th:     .asciz "thread_parallel_sum("
 v5_trig_ep:     .asciz "epoll_async_echo("
 v5_trig_ht:     .asciz "http_loopback_status("
+v5_trig_gcm:    .asciz "aes128_gcm_self_test("
+v5_trig_t13:    .asciz "tls13_record_roundtrip("
+v5_trig_x509:   .asciz "x509_der_verify("
 
 .text
 
@@ -236,6 +272,9 @@ src_needs_v5:
     TRG v5_trig_struct
     TRG v5_trig_enum
     TRG v5_trig_impl
+    TRG v5_trig_trait
+    TRG v5_trig_dyn
+    TRG v5_trig_pipe
     TRG v5_trig_match
     TRG v5_trig_while
     TRG v5_trig_loop
@@ -260,6 +299,9 @@ src_needs_v5:
     TRG v5_trig_th
     TRG v5_trig_ep
     TRG v5_trig_ht
+    TRG v5_trig_gcm
+    TRG v5_trig_t13
+    TRG v5_trig_x509
     xor  rax, rax
     pop  rbx
     ret
@@ -494,6 +536,7 @@ RT_GET v5_need_fread,   RT_OFF_FREAD,   rt_v5_fread_start,      rt_v5_fread_end
 RT_GET v5_need_threads, RT_OFF_THREADS, rt_v6_threads_start,    rt_v6_threads_end
 RT_GET v5_need_epoll,   RT_OFF_EPOLL,   rt_v6_epoll_start,      rt_v6_epoll_end
 RT_GET v5_need_http,    RT_OFF_HTTP,    rt_v6_http_start,       rt_v6_http_end
+RT_GET v5_need_tls13,   RT_OFF_TLS13,   rt_v7_tls13_start,      rt_v7_tls13_end
 
 # ------------------------------------------------------------------
 # Token helpers
@@ -802,6 +845,140 @@ v5_loc_find:                        # rdi = name -> rax = entry ptr or 0
     xor  rax, rax
     pop  r12; pop rbx; ret
 
+v5_tr_find:                         # rdi = name -> rax = trait_idx or -1
+    push rbx; push r12
+    mov  r12, rdi
+    xor  rbx, rbx
+.vtf_l:
+    cmp  rbx, qword ptr [V5_TR_CNT]
+    jge  .vtf_no
+    mov  rax, rbx; shl rax, 8
+    lea  rdi, [V5_TR + rax]
+    mov  rsi, r12
+    call str_eq
+    test rax, rax
+    jnz  .vtf_y
+    inc  rbx
+    jmp  .vtf_l
+.vtf_y:
+    mov  rax, rbx
+    pop  r12; pop rbx; ret
+.vtf_no:
+    mov  rax, -1
+    pop  r12; pop rbx; ret
+
+v5_tr_method_slot:                  # rdi = trait_idx, rsi = method_name -> rax = slot or -1
+    push rbx; push r12; push r13
+    test rdi, rdi; js .vtms_no
+    mov  r12, rsi
+    shl  rdi, 8; lea r13, [V5_TR + rdi]
+    xor  rbx, rbx
+.vtms_l:
+    cmp  rbx, qword ptr [r13 + 32]
+    jge  .vtms_no
+    imul rax, rbx, 24
+    lea  rdi, [r13 + 40 + rax]
+    mov  rsi, r12
+    call str_eq
+    test rax, rax
+    jnz  .vtms_y
+    inc  rbx
+    jmp  .vtms_l
+.vtms_y:
+    mov  rax, rbx
+    pop  r13; pop r12; pop rbx; ret
+.vtms_no:
+    mov  rax, -1
+    pop  r13; pop r12; pop rbx; ret
+
+v5_vt_find:                         # rdi = trait_idx, rsi = struct_idx -> rax = vt_ptr or 0
+    push rbx
+    xor  rbx, rbx
+.vvtf_l:
+    cmp  rbx, qword ptr [V5_VT_CNT]
+    jge  .vvtf_no
+    mov  rax, rbx; shl rax, 7
+    lea  rax, [V5_VT + rax]
+    cmp  qword ptr [rax + 0], rdi
+    jne  .vvtf_n
+    cmp  qword ptr [rax + 8], rsi
+    je   .vvtf_y
+.vvtf_n:
+    inc  rbx
+    jmp  .vvtf_l
+.vvtf_y:
+    pop  rbx; ret
+.vvtf_no:
+    xor  rax, rax
+    pop  rbx; ret
+
+v5_emit_lea_rax_fn:                 # rdi = fn_idx -> emits `lea rax, [rip+disp32]` (patched via V5_CALLP)
+    push rdi
+    mov  dil, 0x48; call v5_eb
+    mov  dil, 0x8d; call v5_eb
+    mov  dil, 0x05; call v5_eb
+    mov  rax, qword ptr [V5_BIN_LEN]
+    mov  rcx, qword ptr [V5_CALLP_CNT]
+    cmp  rcx, 512
+    jge  .velrf_e
+    shl  rcx, 4
+    mov  qword ptr [V5_CALLP + rcx + 0], rax
+    pop  rdi
+    mov  qword ptr [V5_CALLP + rcx + 8], rdi
+    inc  qword ptr [V5_CALLP_CNT]
+    xor  edi, edi; call v5_e4
+    ret
+.velrf_e:
+    pop  rdi
+    xor  edi, edi; call v5_e4
+    ret
+
+# Build trait object fat pointer (data_ptr, vtable_ptr) for concrete struct_ptr currently in rax.
+# Layout in arena_alloc(80): [fat+0] = data_ptr, [fat+8] = fat+16 (vtable), [fat+16+slot*8] = fn_addr
+v5_emit_make_dyn:                   # rdi = trait_idx, rsi = struct_idx -> rax = fat_ptr
+    push rbx; push r12; push r13; push r14
+    mov  r12, rdi                   # trait_idx
+    mov  r13, rsi                   # struct_idx
+    call v5_vt_find
+    test rax, rax
+    jz   .vemd_d
+    mov  r14, rax                   # vt_ptr
+    call v5_emit_push_rax           # save data_ptr on emitted stack
+    call v5_need_arena; mov rbx, rax
+    mov  dil, 0x48; call v5_eb; mov dil, 0xc7; call v5_eb; mov dil, 0xc7; call v5_eb; mov edi, 80; call v5_e4
+    mov  rdi, rbx; call v5_emit_call_off
+    # pop rcx (data_ptr); mov [rax+0], rcx; lea rcx, [rax+16]; mov [rax+8], rcx
+    call v5_emit_pop_rcx
+    mov  dil, 0x48; call v5_eb; mov dil, 0x89; call v5_eb; mov dil, 0x08; call v5_eb # mov [rax], rcx
+    mov  dil, 0x48; call v5_eb; mov dil, 0x8d; call v5_eb; mov dil, 0x48; call v5_eb; mov dil, 16; call v5_eb # lea rcx, [rax+16]
+    mov  dil, 0x48; call v5_eb; mov dil, 0x89; call v5_eb; mov dil, 0x48; call v5_eb; mov dil, 8; call v5_eb # mov [rax+8], rcx
+    # push rax (fat_ptr) while filling vtable entries
+    call v5_emit_push_rax
+    shl  r12, 8; mov rbx, qword ptr [V5_TR + r12 + 32] # method_cnt
+    xor  r12, r12
+.vemd_ml:
+    cmp  r12, rbx
+    jge  .vemd_end
+    mov  rdi, qword ptr [r14 + 16 + r12*8] # fn_idx for slot r12
+    cmp  rdi, 0; jl .vemd_mn
+    push rbx; push r12
+    call v5_emit_lea_rax_fn         # rax = &method_impl
+    # mov rcx, [rsp]; mov [rcx + 16 + slot*8], rax
+    mov  dil, 0x48; call v5_eb; mov dil, 0x8b; call v5_eb; mov dil, 0x0c; call v5_eb; mov dil, 0x24; call v5_eb
+    pop  r12; push r12
+    lea  edi, [r12*8 + 16]
+    push rdi
+    mov  dil, 0x48; call v5_eb; mov dil, 0x89; call v5_eb; mov dil, 0x81; call v5_eb
+    pop  rdi; call v5_e4
+    pop  r12; pop rbx
+.vemd_mn:
+    inc  r12; jmp .vemd_ml
+.vemd_end:
+    call v5_emit_pop_rax            # rax = fat_ptr
+.vemd_d:
+    pop  r14; pop r13; pop r12; pop rbx
+    ret
+
 # Load local slot into rax: mov rax, [rbp - disp32] (48 8b 85 <disp32>)
 v5_emit_load_slot:                  # rdi = slot_idx
     add  rdi, 6
@@ -848,7 +1025,12 @@ v5_collect_decls:
     mov  qword ptr [V5_ST_CNT], 0
     mov  qword ptr [V5_EN_CNT], 0
     mov  qword ptr [V5_FN_CNT], 0
+    mov  qword ptr [V5_TR_CNT], 0
+    mov  qword ptr [V5_VT_CNT], 0
+    mov  qword ptr [V5_CL_CNT], 0
     mov  byte ptr [V5_IMPL_STRUCT], 0
+    mov  byte ptr [V5_IMPL_TRAIT], 0
+    mov  qword ptr [V5_IMPL_TR_IDX], -1
 
     # Pre-seed Result<T,E> and Option<T> variants!
     lea rdi, [v5k_ok];   mov rsi, 0; mov rdx, 1; call v5_en_add
@@ -880,6 +1062,8 @@ v5_collect_decls:
     jne  .cd_n
     mov  r14, -1
     mov  byte ptr [V5_IMPL_STRUCT], 0
+    mov  byte ptr [V5_IMPL_TRAIT], 0
+    mov  qword ptr [V5_IMPL_TR_IDX], -1
     jmp  .cd_n
 
 .cd_kw:
@@ -961,11 +1145,86 @@ v5_collect_decls:
     jmp  .ce_sk
 
 .cd_impl:
+    mov rdi, rbx; lea rsi, [v5k_trait]; call tok_eq
+    test eax, eax; jz .cd_impl_real
+    # trait Name { fn m1(...); fn m2(...); }
+    inc  r12
+    mov  rdi, r12; call v5_tok
+    mov  rdi, rax; lea rsi, [V5_TMP1]; call copy_tok_str
+    mov  rax, qword ptr [V5_TR_CNT]
+    cmp  rax, V5_MAX_TR; jge .cd_n
+    shl  rax, 8; lea r15, [V5_TR + rax]
+    mov  rdi, r15; lea rsi, [V5_TMP1]; call v5_copy_cstr32
+    mov  qword ptr [r15 + 32], 0
+.ct_ob:
+    inc  r12; cmp r12, qword ptr [V5_TOK_CNT]; jge .cd_done
+    mov  rdi, r12; call v5_tok
+    mov  rdi, rax; lea rsi, [v5p_lb]; call tok_eq
+    test eax, eax; jz .ct_ob
+.ct_ml:
+    inc  r12; cmp r12, qword ptr [V5_TOK_CNT]; jge .cd_done
+    mov  rdi, r12; call v5_tok; mov rbx, rax
+    mov  rdi, rbx; lea rsi, [v5p_rb]; call tok_eq
+    test eax, eax; jnz .ct_md
+    mov  rdi, rbx; lea rsi, [v5k_fn]; call tok_eq
+    test eax, eax; jz .ct_ml
+    inc  r12; cmp r12, qword ptr [V5_TOK_CNT]; jge .cd_done
+    mov  rdi, r12; call v5_tok
+    mov  rdi, rax; lea rsi, [V5_TMP1]; call copy_tok_str
+    mov  rcx, qword ptr [r15 + 32]
+    cmp  rcx, 8; jge .ct_ml
+    imul rax, rcx, 24
+    lea  rdi, [r15 + 40 + rax]; lea rsi, [V5_TMP1]; call v5_copy_cstr32
+    inc  qword ptr [r15 + 32]
+    # skip to ';' or '}' (keep '}' visible to outer check)
+.ct_sk:
+    inc  r12; cmp r12, qword ptr [V5_TOK_CNT]; jge .cd_done
+    mov  rdi, r12; call v5_tok; mov rbx, rax
+    mov  rdi, rbx; lea rsi, [v5p_semi]; call tok_eq; test eax, eax; jnz .ct_ml
+    mov  rdi, rbx; lea rsi, [v5p_rb]; call tok_eq; test eax, eax; jnz .ct_md
+    jmp  .ct_sk
+.ct_md:
+    inc  qword ptr [V5_TR_CNT]
+    jmp  .cd_n
+
+.cd_impl_real:
     mov rdi, rbx; lea rsi, [v5k_impl]; call tok_eq
     test eax, eax; jz .cd_chk_fn
     inc  r12
     mov  rdi, r12; call v5_tok
     mov  rdi, rax; lea rsi, [V5_IMPL_STRUCT]; call copy_tok_str
+    mov  byte ptr [V5_IMPL_TRAIT], 0
+    mov  qword ptr [V5_IMPL_TR_IDX], -1
+    # Check if next token is 'for': impl Trait for Struct
+    lea  rdi, [r12 + 1]; call v5_tok
+    mov  rdi, rax; lea rsi, [v5k_for]; call tok_eq
+    test eax, eax; jz .ci_set
+    # Save Trait name, advance past 'for', read Struct name
+    lea  rdi, [V5_IMPL_TRAIT]; lea rsi, [V5_IMPL_STRUCT]; call v5_copy_cstr32
+    add  r12, 2
+    mov  rdi, r12; call v5_tok
+    mov  rdi, rax; lea rsi, [V5_IMPL_STRUCT]; call copy_tok_str
+    # Look up trait_idx & struct_idx and allocate V5_VT entry
+    lea  rdi, [V5_IMPL_TRAIT]; call v5_tr_find
+    test rax, rax; js .ci_set
+    push rax
+    lea  rdi, [V5_IMPL_STRUCT]; call v5_st_find
+    pop  rcx                        # trait_idx
+    test rax, rax; js .ci_set
+    mov  rdx, qword ptr [V5_VT_CNT]
+    cmp  rdx, V5_MAX_VT; jge .ci_set
+    mov  qword ptr [V5_IMPL_TR_IDX], rdx
+    shl  rdx, 7; lea r15, [V5_VT + rdx]
+    mov  qword ptr [r15 + 0], rcx   # trait_idx
+    mov  qword ptr [r15 + 8], rax   # struct_idx
+    xor  r8, r8
+.ci_zv:
+    cmp  r8, 8; jge .ci_zd
+    mov  qword ptr [r15 + 16 + r8*8], -1
+    inc  r8; jmp .ci_zv
+.ci_zd:
+    inc  qword ptr [V5_VT_CNT]
+.ci_set:
     mov  r14, r13
     jmp  .cd_n
 
@@ -993,6 +1252,7 @@ v5_collect_decls:
     mov  qword ptr [r15 + 72], 0
     mov  qword ptr [r15 + 80], 0
     mov  qword ptr [r15 + 88], 0
+    mov  qword ptr [r15 + 96], -1   # not a closure
     # Copy name (if inside impl, store "Struct_method"!)
     cmp  byte ptr [V5_IMPL_STRUCT], 0
     je   .cfn_plain
@@ -1004,6 +1264,16 @@ v5_collect_decls:
     mov  byte ptr [r15 + rcx], '_'; inc rcx
     lea  rdi, [r15 + rcx]; lea rsi, [V5_TMP1]; call v5_copy_cstr32
     mov  qword ptr [r15 + 88], 1
+    # If inside `impl Trait for Struct`, record fn_idx in V5_VT slot!
+    mov  rax, qword ptr [V5_IMPL_TR_IDX]
+    test rax, rax; js .cfn_gen
+    shl  rax, 7; lea r8, [V5_VT + rax]
+    push r8
+    mov  rdi, qword ptr [r8 + 0]; lea rsi, [V5_TMP1]; call v5_tr_method_slot
+    pop  r8
+    test rax, rax; js .cfn_gen
+    mov  rcx, qword ptr [V5_FN_CNT]
+    mov  qword ptr [r8 + 16 + rax*8], rcx
     jmp  .cfn_gen
 .cfn_plain:
     lea  rdi, [r15 + 0]; lea rsi, [V5_TMP1]; call v5_copy_cstr32
@@ -1336,6 +1606,8 @@ v5_expr_prim:
     mov  qword ptr [V5_CUR_EXPR_STR], 0
     mov  qword ptr [V5_CUR_EXPR_ST], -1
     mov  qword ptr [V5_CUR_EXPR_FP], 0
+    mov  qword ptr [V5_CUR_EXPR_TR], -1
+    mov  qword ptr [V5_CUR_EXPR_CL], 0
     call v5_cur; mov rbx, rax
 
     # (expr)
@@ -1373,8 +1645,206 @@ v5_expr_prim:
     call v5_adv; mov rdi, 1; call v5_emit_mov_rax_imm; jmp .vp_ret
 .vp_false:
     mov rdi, rbx; lea rsi, [v5k_false]; call tok_eq
-    test eax, eax; jz .vp_ident
+    test eax, eax; jz .vp_chk_cl
     call v5_adv; xor rdi, rdi; call v5_emit_mov_rax_imm; jmp .vp_ret
+
+.vp_chk_cl:
+    # Closure literal: |p0, p1| body  OR  move |p0, p1| body
+    mov  rdi, rbx; lea rsi, [v5p_pipe]; call tok_eq
+    test eax, eax; jnz .vp_closure
+    mov  rdi, rbx; lea rsi, [v5k_move]; call tok_eq
+    test eax, eax; jz .vp_ident
+    mov  rax, qword ptr [V5_TOK_POS]; inc rax
+    mov  rdi, rax; call v5_tok
+    mov  rdi, rax; lea rsi, [v5p_pipe]; call tok_eq
+    test eax, eax; jz .vp_ident
+    call v5_adv                     # consume 'move'
+
+.vp_closure:
+    # Parse |param0, param1, ...| body (captures referenced outer locals!)
+    mov  rax, qword ptr [V5_CL_CNT]
+    cmp  rax, V5_MAX_CL; jge .vp_zero
+    mov  rcx, qword ptr [V5_FN_CNT]
+    cmp  rcx, V5_MAX_FN; jge .vp_zero
+    push r15
+    mov  r12, rax                   # cl_idx
+    shl  rax, 9; lea r13, [V5_CL + rax]
+    mov  qword ptr [r13 + 0], rcx   # fn_idx
+    mov  qword ptr [r13 + 8], 0     # param_cnt
+    mov  qword ptr [r13 + 16], 0    # cap_cnt
+    mov  qword ptr [r13 + 424], 0   # is_block = 0
+    inc  qword ptr [V5_CL_CNT]
+    call v5_adv                     # consume opening '|'
+.vcl_pl:
+    call v5_cur; mov rbx, rax
+    cmp  qword ptr [rbx + 0], 0; je .vcl_zero
+    mov  rdi, rbx; lea rsi, [v5p_pipe]; call tok_eq
+    test eax, eax; jnz .vcl_pd
+    cmp  qword ptr [rbx + 0], 1; jne .vcl_pn
+    mov  rdi, rbx; lea rsi, [V5_TMP1]; call copy_tok_str
+    mov  rax, qword ptr [r13 + 8]
+    cmp  rax, 4; jge .vcl_pt
+    shl  rax, 5; lea rdi, [r13 + 296 + rax]
+    lea  rsi, [V5_TMP1]; call v5_copy_cstr32
+    inc  qword ptr [r13 + 8]
+.vcl_pt:
+    # Skip optional ': Type'
+    call v5_adv
+    lea  rdi, [v5p_comma]; call v5_cur_eq; test eax, eax; jnz .vcl_pn
+    lea  rdi, [v5p_pipe]; call v5_cur_eq; test eax, eax; jnz .vcl_pd
+    lea  rdi, [v5p_col]; call v5_cur_eq; test eax, eax; jz .vcl_pl
+.vcl_ts:
+    call v5_adv
+    call v5_cur; cmp qword ptr [rax + 0], 0; je .vcl_zero
+    lea  rdi, [v5p_comma]; call v5_cur_eq; test eax, eax; jnz .vcl_pn
+    lea  rdi, [v5p_pipe]; call v5_cur_eq; test eax, eax; jnz .vcl_pd
+    jmp  .vcl_ts
+.vcl_pn:
+    call v5_adv; jmp .vcl_pl
+.vcl_pd:
+    call v5_adv                     # consume closing '|'
+    # Determine body_start and body_end
+    call v5_cur
+    mov  rdi, rax; lea rsi, [v5p_lb]; call tok_eq
+    test eax, eax; jz .vcl_expr_body
+    # Block body { ... }
+    mov  qword ptr [r13 + 424], 1
+    call v5_adv
+    mov  rax, qword ptr [V5_TOK_POS]
+    mov  qword ptr [r13 + 24], rax  # body_start
+    mov  rcx, 1
+.vcl_mb:
+    call v5_cur; cmp qword ptr [rax + 0], 0; je .vcl_be
+    lea  rdi, [v5p_lb]; call v5_cur_eq; test eax, eax; jz .vcl_mr
+    inc  rcx; call v5_adv; jmp .vcl_mb
+.vcl_mr:
+    lea  rdi, [v5p_rb]; call v5_cur_eq; test eax, eax; jz .vcl_ms
+    dec  rcx; jz .vcl_be
+.vcl_ms:
+    call v5_adv; jmp .vcl_mb
+.vcl_be:
+    mov  rax, qword ptr [V5_TOK_POS]
+    mov  qword ptr [r13 + 32], rax  # body_end
+    lea  rdi, [v5p_rb]; call v5_cur_eq; test eax, eax; jz .vcl_cap
+    call v5_adv
+    jmp  .vcl_cap
+.vcl_expr_body:
+    mov  rax, qword ptr [V5_TOK_POS]
+    mov  qword ptr [r13 + 24], rax
+    xor  rcx, rcx                   # paren depth
+.vcl_eb:
+    call v5_cur; cmp qword ptr [rax + 0], 0; je .vcl_ee
+    lea  rdi, [v5p_lp]; call v5_cur_eq; test eax, eax; jz .vcl_erp
+    inc  rcx; call v5_adv; jmp .vcl_eb
+.vcl_erp:
+    lea  rdi, [v5p_rp]; call v5_cur_eq; test eax, eax; jz .vcl_est
+    test rcx, rcx; jz .vcl_ee
+    dec  rcx; call v5_adv; jmp .vcl_eb
+.vcl_est:
+    test rcx, rcx; jnz .vcl_ea
+    lea  rdi, [v5p_semi]; call v5_cur_eq; test eax, eax; jnz .vcl_ee
+    lea  rdi, [v5p_comma]; call v5_cur_eq; test eax, eax; jnz .vcl_ee
+    lea  rdi, [v5p_rb]; call v5_cur_eq; test eax, eax; jnz .vcl_ee
+.vcl_ea:
+    call v5_adv; jmp .vcl_eb
+.vcl_ee:
+    mov  rax, qword ptr [V5_TOK_POS]
+    mov  qword ptr [r13 + 32], rax
+
+.vcl_cap:
+    # Scan [body_start .. body_end) for outer locals to capture!
+    sub  rsp, 64                    # cap_slots[8] on stack
+    mov  r14, qword ptr [r13 + 24]
+.vcl_cl:
+    cmp  r14, qword ptr [r13 + 32]
+    jge  .vcl_emit
+    mov  rdi, r14; call v5_tok
+    cmp  qword ptr [rax + 0], 1; jne .vcl_cn
+    mov  rdi, rax; lea rsi, [V5_TMP1]; call copy_tok_str
+    # Skip if it matches any closure param
+    xor  rcx, rcx
+.vcl_cpk:
+    cmp  rcx, qword ptr [r13 + 8]; jge .vcl_co
+    shl  rcx, 5; lea rdi, [r13 + 296 + rcx]; shr rcx, 5
+    lea  rsi, [V5_TMP1]
+    push rcx; call str_eq; pop rcx
+    test rax, rax; jnz .vcl_cn
+    inc  rcx; jmp .vcl_cpk
+.vcl_co:
+    # Skip if already captured
+    xor  rcx, rcx
+.vcl_cdd:
+    cmp  rcx, qword ptr [r13 + 16]; jge .vcl_cf
+    shl  rcx, 5; lea rdi, [r13 + 40 + rcx]; shr rcx, 5
+    lea  rsi, [V5_TMP1]
+    push rcx; call str_eq; pop rcx
+    test rax, rax; jnz .vcl_cn
+    inc  rcx; jmp .vcl_cdd
+.vcl_cf:
+    lea  rdi, [V5_TMP1]; call v5_loc_find
+    test rax, rax; jz .vcl_cn
+    mov  rdx, qword ptr [r13 + 16]
+    cmp  rdx, 8; jge .vcl_cn
+    mov  r15, qword ptr [rax + 32]  # outer slot
+    mov  qword ptr [rsp + rdx*8], r15
+    shl  rdx, 5; lea rdi, [r13 + 40 + rdx]
+    lea  rsi, [V5_TMP1]; call v5_copy_cstr32
+    inc  qword ptr [r13 + 16]
+.vcl_cn:
+    inc  r14; jmp .vcl_cl
+
+.vcl_emit:
+    # Register anonymous V5_FN entry (reachable = 1, closure_idx = r12)
+    mov  r14, qword ptr [r13 + 0]   # fn_idx
+    shl  r14, 7; lea r15, [V5_FN + r14]
+    mov  byte ptr [r15 + 0], '_'
+    mov  byte ptr [r15 + 1], 'c'
+    mov  byte ptr [r15 + 2], 'l'
+    mov  eax, r12d; add al, 'A'
+    mov  byte ptr [r15 + 3], al
+    mov  byte ptr [r15 + 4], 0
+    mov  qword ptr [r15 + 32], 0
+    mov  rax, qword ptr [r13 + 24]; mov qword ptr [r15 + 40], rax
+    mov  rax, qword ptr [r13 + 32]; mov qword ptr [r15 + 48], rax
+    mov  qword ptr [r15 + 64], 0
+    mov  qword ptr [r15 + 72], 1    # reachable!
+    mov  qword ptr [r15 + 80], 0
+    mov  qword ptr [r15 + 88], 0
+    mov  qword ptr [r15 + 96], r12  # closure_idx!
+    inc  qword ptr [V5_FN_CNT]
+
+    # Allocate env struct via arena_alloc(80): [env+0]=fn_ptr, [env+8+i*8]=cap_i
+    call v5_need_arena; mov rbx, rax
+    mov  dil, 0x48; call v5_eb; mov dil, 0xc7; call v5_eb; mov dil, 0xc7; call v5_eb; mov edi, 80; call v5_e4
+    mov  rdi, rbx; call v5_emit_call_off
+    call v5_emit_push_rax           # save env_ptr on emitted stack
+    mov  rdi, qword ptr [r13 + 0]
+    call v5_emit_lea_rax_fn         # rax = &__cl_X
+    # mov rcx, [rsp]; mov [rcx], rax
+    mov  dil, 0x48; call v5_eb; mov dil, 0x8b; call v5_eb; mov dil, 0x0c; call v5_eb; mov dil, 0x24; call v5_eb
+    mov  dil, 0x48; call v5_eb; mov dil, 0x89; call v5_eb; mov dil, 0x01; call v5_eb
+    # Store each captured outer local into [env + 8 + i*8]
+    xor  r14, r14
+.vcl_sc:
+    cmp  r14, qword ptr [r13 + 16]; jge .vcl_sd
+    mov  rdi, qword ptr [rsp + r14*8]
+    call v5_emit_load_slot
+    # mov rcx, [rsp]; mov [rcx + 8 + i*8], rax
+    mov  dil, 0x48; call v5_eb; mov dil, 0x8b; call v5_eb; mov dil, 0x0c; call v5_eb; mov dil, 0x24; call v5_eb
+    lea  edi, [r14*8 + 8]
+    push rdi
+    mov  dil, 0x48; call v5_eb; mov dil, 0x89; call v5_eb; mov dil, 0x81; call v5_eb
+    pop  rdi; call v5_e4
+    inc  r14; jmp .vcl_sc
+.vcl_sd:
+    call v5_emit_pop_rax            # rax = env_ptr
+    add  rsp, 64
+    pop  r15
+    mov  qword ptr [V5_CUR_EXPR_CL], 1
+    jmp  .vp_ret
+.vcl_zero:
+    pop  r15
+    jmp  .vp_zero
 
 .vp_ident:
     cmp  qword ptr [rbx + 0], 1
@@ -1679,9 +2149,47 @@ v5_expr_prim:
 
 .vp_bi_ht:
     lea rdi, [V5_TMP1]; lea rsi, [v5k_http]; call str_eq
-    test rax, rax; jz .vp_chk_en
+    test rax, rax; jz .vp_bi_gcm
     call v5_need_http; mov r12, rax
     call v5_emit_args
+    mov rdi, r12; call v5_emit_call_off
+    jmp .vp_ret
+
+.vp_bi_gcm:
+    lea rdi, [V5_TMP1]; lea rsi, [v5k_gcm_test]; call str_eq
+    test rax, rax; jz .vp_bi_t13
+    call v5_need_tls13; mov r12, rax
+    call v5_emit_args
+    # xor edi, edi; call rt_v7_tls13_start
+    mov dil, 0x31; call v5_eb; mov dil, 0xff; call v5_eb
+    mov rdi, r12; call v5_emit_call_off
+    jmp .vp_ret
+
+.vp_bi_t13:
+    lea rdi, [V5_TMP1]; lea rsi, [v5k_tls13_rt]; call str_eq
+    test rax, rax; jz .vp_bi_x509
+    call v5_need_sha256; mov r13, rax
+    call v5_need_hmac;   mov r14, rax
+    call v5_need_tls13;  mov r12, rax
+    call v5_emit_args
+    # mov edi, 1 (bf 01 00 00 00)
+    mov dil, 0xbf; call v5_eb; mov edi, 1; call v5_e4
+    # mov rsi, V5_BASE + sha256_off (48 be <u64>)
+    mov dil, 0x48; call v5_eb; mov dil, 0xbe; call v5_eb
+    lea rdi, [r13 + V5_BASE]; call v5_e8
+    # mov rdx, V5_BASE + hmac_off (48 ba <u64>)
+    mov dil, 0x48; call v5_eb; mov dil, 0xba; call v5_eb
+    lea rdi, [r14 + V5_BASE]; call v5_e8
+    mov rdi, r12; call v5_emit_call_off
+    jmp .vp_ret
+
+.vp_bi_x509:
+    lea rdi, [V5_TMP1]; lea rsi, [v5k_x509_ver]; call str_eq
+    test rax, rax; jz .vp_chk_en
+    call v5_need_tls13; mov r12, rax
+    call v5_emit_args
+    # mov edi, 2 (bf 02 00 00 00)
+    mov dil, 0xbf; call v5_eb; mov edi, 2; call v5_e4
     mov rdi, r12; call v5_emit_call_off
     jmp .vp_ret
 
@@ -1761,9 +2269,52 @@ v5_expr_prim:
     call v5_adv
     call v5_cur; mov rdi, rax; lea rsi, [V5_TMP2]; call copy_tok_str
     call v5_adv
-    # Method call `p.sum(...)`?
+    # Method call `p.sum(...)` OR dynamic trait dispatch `d.score(...)`!
     lea rdi, [v5p_lp]; call v5_cur_eq
     test eax, eax; jz .vp_field_rd
+    cmp  r14, 4
+    jne  .vp_st_method
+    # Dynamic Trait Dispatch: r12->extra = trait_idx, r13 = slot holding fat_ptr [data_ptr, vtable_ptr]
+    mov  rdi, qword ptr [r12 + 56]
+    lea  rsi, [V5_TMP2]
+    call v5_tr_method_slot
+    test rax, rax; js .vp_zero
+    push rax                        # method slot index
+    # Push `self` = [fat_ptr + 0] as arg0
+    mov  rdi, r13; call v5_emit_load_slot
+    mov  dil, 0x48; call v5_eb; mov dil, 0x8b; call v5_eb; mov dil, 0x00; call v5_eb # mov rax, [rax]
+    call v5_emit_push_rax
+    call v5_adv                     # consume '('
+    xor  rbx, rbx
+.vda_l:
+    lea rdi, [v5p_rp]; call v5_cur_eq; test eax, eax; jnz .vda_e
+    call v5_cur; cmp qword ptr [rax + 0], 0; je .vda_e
+    call v5_expr; call v5_emit_push_rax; inc rbx
+    lea rdi, [v5p_comma]; call v5_cur_eq; test eax, eax; jz .vda_l
+    call v5_adv; jmp .vda_l
+.vda_e:
+    call v5_adv                     # consume ')'
+    inc  rbx                        # total argc incl self
+    mov  rcx, rbx
+.vda_p:
+    test rcx, rcx; jz .vda_call
+    dec  rcx
+    cmp  rcx, 0; jne .vdp1; mov dil, 0x5f; call v5_eb; jmp .vda_p # pop rdi
+.vdp1: cmp rcx, 1; jne .vdp2; mov dil, 0x5e; call v5_eb; jmp .vda_p # pop rsi
+.vdp2: cmp rcx, 2; jne .vdp3; mov dil, 0x5a; call v5_eb; jmp .vda_p # pop rdx
+.vdp3: mov dil, 0x59; call v5_eb; jmp .vda_p                        # pop rcx
+.vda_call:
+    # Load rax = fat_ptr; mov rax, [rax+8] (vtable_ptr); call qword ptr [rax + slot*8]
+    mov  rdi, r13; call v5_emit_load_slot
+    mov  dil, 0x48; call v5_eb; mov dil, 0x8b; call v5_eb; mov dil, 0x40; call v5_eb; mov dil, 8; call v5_eb
+    pop  rax                        # method slot
+    lea  edi, [rax*8]
+    push rdi
+    mov  dil, 0xff; call v5_eb; mov dil, 0x90; call v5_eb
+    pop  rdi; call v5_e4
+    jmp  .vp_ret
+
+.vp_st_method:
     # Build "Struct_method" name
     mov  rax, qword ptr [r12 + 56]  # struct_idx
     test rax, rax; js .vp_zero
@@ -1815,6 +2366,40 @@ v5_expr_prim:
     jmp  .vp_ret
 
 .vp_var_call:
+    # Indirect call through closure env pointer (kind==5): f(args) -> call [env+0](env, args...)
+    cmp  r14, 5
+    jne  .vp_var_fp
+    lea  rdi, [v5p_lp]; call v5_cur_eq
+    test eax, eax; jz .vp_var_load
+    mov  rdi, r13; call v5_emit_load_slot
+    call v5_emit_push_rax           # arg0 = env_ptr
+    call v5_adv                     # consume '('
+    xor  rbx, rbx
+.vcla_l:
+    lea  rdi, [v5p_rp]; call v5_cur_eq; test eax, eax; jnz .vcla_e
+    call v5_cur; cmp qword ptr [rax + 0], 0; je .vcla_e
+    call v5_expr; call v5_emit_push_rax; inc rbx
+    lea  rdi, [v5p_comma]; call v5_cur_eq; test eax, eax; jz .vcla_l
+    call v5_adv; jmp .vcla_l
+.vcla_e:
+    call v5_adv                     # consume ')'
+    inc  rbx                        # total argc incl env_ptr
+    mov  rcx, rbx
+.vcla_p:
+    test rcx, rcx; jz .vcla_call
+    dec  rcx
+    cmp  rcx, 0; jne .vclp1; mov dil, 0x5f; call v5_eb; jmp .vcla_p # pop rdi
+.vclp1: cmp rcx, 1; jne .vclp2; mov dil, 0x5e; call v5_eb; jmp .vcla_p # pop rsi
+.vclp2: cmp rcx, 2; jne .vclp3; mov dil, 0x5a; call v5_eb; jmp .vcla_p # pop rdx
+.vclp3: cmp rcx, 3; jne .vclp4; mov dil, 0x59; call v5_eb; jmp .vcla_p # pop rcx
+.vclp4: mov dil, 0x41; call v5_eb; mov dil, 0x58; call v5_eb; jmp .vcla_p # pop r8
+.vcla_call:
+    # mov rax, [rdi] (48 8b 07); call rax (ff d0)
+    mov  dil, 0x48; call v5_eb; mov dil, 0x8b; call v5_eb; mov dil, 0x07; call v5_eb
+    mov  dil, 0xff; call v5_eb; mov dil, 0xd0; call v5_eb
+    jmp  .vp_ret
+
+.vp_var_fp:
     # Indirect call through function pointer variable: fp(x)!
     cmp  r14, 3
     jne  .vp_var_load
@@ -1829,6 +2414,17 @@ v5_expr_prim:
 
 .vp_var_load:
     mov  rdi, r13; call v5_emit_load_slot
+    cmp  r14, 5
+    jne  .vp_vl_tr
+    mov  qword ptr [V5_CUR_EXPR_CL], 1
+    jmp  .vp_ret
+.vp_vl_tr:
+    cmp  r14, 4
+    jne  .vp_vl_st
+    mov  rax, qword ptr [r12 + 56]
+    mov  qword ptr [V5_CUR_EXPR_TR], rax
+    jmp  .vp_ret
+.vp_vl_st:
     cmp  r14, 2
     jne  .vp_vl_str
     mov  rax, qword ptr [r12 + 56]
@@ -1930,11 +2526,44 @@ v5_stmt:
     # Preserve var name across expr compilation!
     sub  rsp, 32
     mov  rdi, rsp; lea rsi, [V5_TMP1]; call v5_copy_cstr32
+    # Detect optional ': dyn TraitName'
+    mov  r14, -1                    # want_dyn_trait = -1
+    lea  rdi, [v5p_col]; call v5_cur_eq
+    test eax, eax; jz .vsl_skt
+    mov  rax, qword ptr [V5_TOK_POS]; inc rax
+    mov  rdi, rax; call v5_tok
+    mov  rdi, rax; lea rsi, [v5k_dyn]; call tok_eq
+    test eax, eax; jz .vsl_skt
+    mov  rax, qword ptr [V5_TOK_POS]; add rax, 2
+    mov  rdi, rax; call v5_tok
+    mov  rdi, rax; lea rsi, [V5_TMP2]; call copy_tok_str
+    lea  rdi, [V5_TMP2]; call v5_tr_find
+    mov  r14, rax
+.vsl_skt:
     call v5_skip_type_to_eq
     lea rdi, [v5p_eq]; call v5_cur_eq
     test eax, eax; jz .vsl_noeq
     call v5_adv
+    push r14
     call v5_expr
+    pop  r14
+    # If `let d: dyn Trait = concrete_struct;`, build fat ptr (data_ptr, vtable_ptr)!
+    test r14, r14; js .vsl_chk_cl
+    cmp  qword ptr [V5_CUR_EXPR_ST], 0; jl .vsl_tr_var
+    mov  rdi, r14
+    mov  rsi, qword ptr [V5_CUR_EXPR_ST]
+    push r14
+    call v5_emit_make_dyn
+    pop  r14
+.vsl_tr_var:
+    mov  r12, 4; mov r13, r14; jmp .vsl_add
+.vsl_chk_cl:
+    cmp  qword ptr [V5_CUR_EXPR_CL], 1; jne .vsl_chk_tr
+    mov  r12, 5; xor r13, r13; jmp .vsl_add
+.vsl_chk_tr:
+    cmp  qword ptr [V5_CUR_EXPR_TR], 0; jl .vsl_chk_fp
+    mov  r12, 4; mov r13, qword ptr [V5_CUR_EXPR_TR]; jmp .vsl_add
+.vsl_chk_fp:
     mov  r12, 0                     # kind = int
     mov  r13, 0                     # extra
     cmp  qword ptr [V5_CUR_EXPR_FP], 1; jne .vsl_cs
@@ -2325,6 +2954,62 @@ v5_compile_fn:                      # rdi = fn_idx
     mov dil, 0x48; call v5_eb; mov dil, 0x89; call v5_eb; mov dil, 0xe5; call v5_eb
     mov dil, 0x48; call v5_eb; mov dil, 0x81; call v5_eb; mov dil, 0xec; call v5_eb; mov edi, 560; call v5_e4
 
+    # Is this an anonymous closure (`[r12 + 96] >= 0`)?
+    mov  rax, qword ptr [r12 + 96]
+    test rax, rax
+    js   .vcf_normal_fn
+    shl  rax, 9; lea r13, [V5_CL + rax]
+    # Save incoming env_ptr (rdi) into hidden slot 0
+    mov  r15, qword ptr [V5_NEXT_SLOT]; inc qword ptr [V5_NEXT_SLOT]
+    mov  dil, 0x48; call v5_eb; mov dil, 0x89; call v5_eb; mov dil, 0xf8; call v5_eb # mov rax, rdi
+    mov  rdi, r15; call v5_emit_store_slot
+    # Save incoming closure params (rsi, rdx, rcx, r8) into local slots!
+    xor  r14, r14
+.vccl_pl:
+    cmp  r14, qword ptr [r13 + 8]; jge .vccl_caps
+    mov  rax, r14; shl rax, 5; lea rdi, [r13 + 296 + rax]
+    xor  rsi, rsi; xor rdx, rdx; call v5_loc_add
+    push qword ptr [rax + 32]
+    cmp  r14, 0; jne .vcclp1; mov dil, 0x48; call v5_eb; mov dil, 0x89; call v5_eb; mov dil, 0xf0; call v5_eb; jmp .vcclp_s # mov rax, rsi
+.vcclp1: cmp r14, 1; jne .vcclp2; mov dil, 0x48; call v5_eb; mov dil, 0x89; call v5_eb; mov dil, 0xd0; call v5_eb; jmp .vcclp_s # mov rax, rdx
+.vcclp2: cmp r14, 2; jne .vcclp3; mov dil, 0x48; call v5_eb; mov dil, 0x89; call v5_eb; mov dil, 0xc8; call v5_eb; jmp .vcclp_s # mov rax, rcx
+.vcclp3: mov dil, 0x4c; call v5_eb; mov dil, 0x89; call v5_eb; mov dil, 0xc0; call v5_eb # mov rax, r8
+.vcclp_s:
+    pop  rdi; call v5_emit_store_slot
+    inc  r14; jmp .vccl_pl
+.vccl_caps:
+    # Unpack captured outer locals from [env_ptr + 8 + i*8]!
+    xor  r14, r14
+.vccl_cl:
+    cmp  r14, qword ptr [r13 + 16]; jge .vccl_body
+    mov  rax, r14; shl rax, 5; lea rdi, [r13 + 40 + rax]
+    xor  rsi, rsi; xor rdx, rdx; call v5_loc_add
+    push qword ptr [rax + 32]
+    mov  rdi, r15; call v5_emit_load_slot       # rax = env_ptr
+    lea  edi, [r14*8 + 8]
+    push rdi
+    mov  dil, 0x48; call v5_eb; mov dil, 0x8b; call v5_eb; mov dil, 0x80; call v5_eb
+    pop  rdi; call v5_e4                        # mov rax, [rax + 8 + i*8]
+    pop  rdi; call v5_emit_store_slot
+    inc  r14; jmp .vccl_cl
+.vccl_body:
+    mov  rax, qword ptr [r12 + 40]
+    mov  qword ptr [V5_TOK_POS], rax
+    mov  r14, qword ptr [r12 + 48]
+    cmp  qword ptr [r13 + 424], 1
+    jne  .vccl_expr
+.vccl_sl:
+    cmp  qword ptr [V5_TOK_POS], r14; jge .vcf_ep
+    call v5_stmt
+    jmp  .vccl_sl
+.vccl_expr:
+    call v5_expr
+    mov  dil, 0xc9; call v5_eb
+    mov  dil, 0xc3; call v5_eb
+    pop  r15; pop r14; pop r13; pop r12; pop rbx
+    ret
+
+.vcf_normal_fn:
     # Parse params starting at params_tok_start up to ')'
     mov  r13, qword ptr [r12 + 56]
     xor  r14, r14                   # param index (0..5)
@@ -2337,7 +3022,7 @@ v5_compile_fn:                      # rdi = fn_idx
     mov  rdi, r15; lea rsi, [v5k_mutref]; call tok_eq; test eax, eax; jnz .vcf_pn
     mov  rdi, r15; lea rsi, [v5k_mut]; call tok_eq; test eax, eax; jnz .vcf_pn
     mov  rdi, r15; lea rsi, [V5_TMP1]; call copy_tok_str
-    # Check struct type after ':' (if any)
+    # Check struct / fn / dyn Trait type after ':' (if any)
     xor  r8, r8                     # kind = 0
     mov  r9, -1                     # extra = -1
     lea  rdi, [r13 + 1]; call v5_tok
@@ -2345,8 +3030,16 @@ v5_compile_fn:                      # rdi = fn_idx
     lea  rdi, [r13 + 2]; call v5_tok
     mov  rdi, rax; lea rsi, [V5_TMP2]; call copy_tok_str
     lea  rdi, [V5_TMP2]; lea rsi, [v5k_fn]; call str_eq
-    test rax, rax; jz .vcf_pst
+    test rax, rax; jz .vcf_pdyn
     mov  r8, 3; jmp .vcf_pa
+.vcf_pdyn:
+    lea  rdi, [V5_TMP2]; lea rsi, [v5k_dyn]; call str_eq
+    test rax, rax; jz .vcf_pst
+    lea  rdi, [r13 + 3]; call v5_tok
+    mov  rdi, rax; lea rsi, [V5_TMP2]; call copy_tok_str
+    lea  rdi, [V5_TMP2]; call v5_tr_find
+    test rax, rax; js .vcf_pa
+    mov  r8, 4; mov r9, rax; jmp .vcf_pa
 .vcf_pst:
     lea  rdi, [V5_TMP2]; call v5_st_find
     test rax, rax; js .vcf_pa
@@ -2438,6 +3131,7 @@ compile_ax_v5_elf64:
     mov  qword ptr [RT_OFF_THREADS], 0
     mov  qword ptr [RT_OFF_EPOLL], 0
     mov  qword ptr [RT_OFF_HTTP], 0
+    mov  qword ptr [RT_OFF_TLS13], 0
 
     # Zero ELF64 header
     lea rdi, [V5_BIN]; mov rsi, V5_HDR_SZ; call mem_zero
