@@ -1,0 +1,58 @@
+{
+  "version": "5.0.0",
+  "compiler_bytes": 209864,
+  "targets": {
+    "x86_64_elf64_bytes": 391,
+    "arm64_elf64_bytes": 304,
+    "wasi_wasm_bytes": 175
+  },
+  "sustained_compute": {
+    "matmul_64x64": {
+      "size_bytes": 642,
+      "build_ms": 0.668,
+      "median_ms": 0.818,
+      "min_ms": 0.664,
+      "output": "18858330"
+    },
+    "prime_sieve_100k": {
+      "size_bytes": 483,
+      "build_ms": 0.617,
+      "median_ms": 0.783,
+      "min_ms": 0.742,
+      "output": "9592"
+    },
+    "sha256_single": {
+      "size_bytes": 1293,
+      "build_ms": 0.578,
+      "median_ms": 0.281,
+      "min_ms": 0.146,
+      "output": "d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592"
+    },
+    "json_parse_10k": {
+      "size_bytes": 657,
+      "build_ms": 0.433,
+      "median_ms": 0.722,
+      "min_ms": 0.618,
+      "output": "80800000"
+    }
+  },
+  "cold_start_x64": {
+    "size_bytes": 391,
+    "build_ms": 0.588,
+    "median_ms": 0.162,
+    "min_ms": 0.141,
+    "output": "Hello directly from pure x86-64 machine code!\n42\n2027\n&lt;script&gt;alert(1)&lt;/script&gt;"
+  },
+  "mod_20m_avx2": {
+    "size_bytes": 728,
+    "build_ms": 0.298,
+    "median_ms": 5.458,
+    "min_ms": 5.107,
+    "output": "960000036"
+  },
+  "mod_20m_x86_64_v1_fallback": {
+    "median_ms": 11.028,
+    "min_ms": 8.82,
+    "output": "960000036"
+  }
+}

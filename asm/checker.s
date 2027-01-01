@@ -48,6 +48,18 @@
 .equ TAINT_PATH,    32768
 .equ TAINT_ALL,     (SYM_TAINTED | TAINT_SQL | TAINT_SHELL | TAINT_XSS | TAINT_PATH)
 .equ TAINT_BITS,    (TAINT_SQL | TAINT_SHELL | TAINT_XSS | TAINT_PATH)
+# String fragment taint flags (for split-string SQL/shell/XSS/path concat across vars/returns)
+.equ SYM_FRAG_SQL,   65536
+.equ SYM_FRAG_SHELL, 131072
+.equ SYM_FRAG_XSS,   262144
+.equ SYM_FRAG_PATH,  524288
+.equ SYM_FRAG_ALL,   (SYM_FRAG_SQL | SYM_FRAG_SHELL | SYM_FRAG_XSS | SYM_FRAG_PATH)
+# FN_TBL+88 return/secret flags
+.equ FN_RET_SQL,         2
+.equ FN_RET_SHELL,       4
+.equ FN_RET_PATH,        8
+.equ FN_RET_XSS,         16
+.equ FN_RET_PASSTHROUGH, 32
 
 # FN flags
 .equ FN_PUB,        1
@@ -88,7 +100,7 @@ FN_COUNT:       .skip 8
 #   +64: decl_caps (8)
 #   +72: flags (8)
 #   +80: param_taint_mask (8)   (bit k = param k is Tainted<>)
-#   +88: ret_flags (8)          (bit 0 = returns taint, bit 1 = returns secret)
+#   +88: ret_flags (8)          (bit 0=secret arg, 2=SQL, 4=SHELL, 8=PATH, 16=XSS, 32=passthrough)
 .global FN_TBL
 FN_TBL:         .skip 64 * 96
 
@@ -117,6 +129,9 @@ LAST_MOVED_TOK:  .skip 8
 # Top-level const secret names (max 64 × 32B)
 CONST_SEC_COUNT: .skip 8
 CONST_SEC_TBL:   .skip 64 * 32
+# Top-level const fragment strings (max 64 × 40B: name[32], frag_bits[8])
+CONST_FRAG_COUNT: .skip 8
+CONST_FRAG_TBL:   .skip 64 * 40
 
 .section .rodata
 kw_fn:          .asciz "fn"
@@ -271,6 +286,14 @@ p_sh_curl:      .asciz "curl "
 p_sh_wget:      .asciz "wget "
 p_sh_ssh:       .asciz "ssh "
 p_sh_sudo:      .asciz "sudo "
+p_xss_script:   .asciz "<script"
+p_xss_img:      .asciz "<img"
+p_xss_onerror:  .asciz "onerror="
+p_xss_div:      .asciz "<div"
+p_path_trav:    .asciz "../"
+p_path_etc:     .asciz "/etc/"
+p_path_var:     .asciz "/var/"
+p_path_tmp:     .asciz "/tmp/"
 p_redos1:       .asciz "(a+)+"
 p_redos2:       .asciz "(.*)*"
 
@@ -390,6 +413,7 @@ tok_at:
     ret
 
 # copy_tok_str(rdi = tok_ptr, rsi = dst_buf)
+.global copy_tok_str
 copy_tok_str:
     push rcx
     push r8
@@ -859,6 +883,148 @@ const_sec_find:
     pop  rbx
     ret
 
+# classify_str_frag(rdi = ptr, rsi = len) -> rax = SYM_FRAG_* bitmask
+classify_str_frag:
+    push rbx
+    push r12
+    push r13
+    mov  r12, rdi
+    mov  r13, rsi
+    xor  rbx, rbx
+    .macro CSF_CHK pat, flag
+        mov rdi, r12; mov rsi, r13; lea rdx, [\pat]; call str_ci_contains_n
+        test eax, eax; jz .csfk_\@; or rbx, \flag
+    .csfk_\@:
+    .endm
+    CSF_CHK p_sql_sel,     SYM_FRAG_SQL
+    CSF_CHK p_sql_ins,     SYM_FRAG_SQL
+    CSF_CHK p_sql_del,     SYM_FRAG_SQL
+    CSF_CHK p_sql_upd,     SYM_FRAG_SQL
+    CSF_CHK p_sql_drop,    SYM_FRAG_SQL
+    CSF_CHK p_sql_union,   SYM_FRAG_SQL
+    CSF_CHK p_sql_where,   SYM_FRAG_SQL
+    CSF_CHK p_sql_from,    SYM_FRAG_SQL
+    CSF_CHK p_sh_c,        SYM_FRAG_SHELL
+    CSF_CHK p_bash_c,      SYM_FRAG_SHELL
+    CSF_CHK p_sh_bin,      SYM_FRAG_SHELL
+    CSF_CHK p_sh_cmd,      SYM_FRAG_SHELL
+    CSF_CHK p_sh_tar,      SYM_FRAG_SHELL
+    CSF_CHK p_sh_zip,      SYM_FRAG_SHELL
+    CSF_CHK p_sh_rm,       SYM_FRAG_SHELL
+    CSF_CHK p_sh_curl,     SYM_FRAG_SHELL
+    CSF_CHK p_sh_wget,     SYM_FRAG_SHELL
+    CSF_CHK p_sh_ssh,      SYM_FRAG_SHELL
+    CSF_CHK p_sh_sudo,     SYM_FRAG_SHELL
+    CSF_CHK p_xss_script,  SYM_FRAG_XSS
+    CSF_CHK p_xss_img,     SYM_FRAG_XSS
+    CSF_CHK p_xss_onerror, SYM_FRAG_XSS
+    CSF_CHK p_xss_div,     SYM_FRAG_XSS
+    CSF_CHK p_path_trav,   SYM_FRAG_PATH
+    CSF_CHK p_path_etc,    SYM_FRAG_PATH
+    CSF_CHK p_path_var,    SYM_FRAG_PATH
+    CSF_CHK p_path_tmp,    SYM_FRAG_PATH
+    mov  rax, rbx
+    pop  r13
+    pop  r12
+    pop  rbx
+    ret
+
+# const_frag_add(rdi = name_cstr, rsi = frag_bits)
+const_frag_add:
+    mov  rax, qword ptr [CONST_FRAG_COUNT]
+    cmp  rax, 64
+    jge  .cfa_d
+    imul rax, rax, 40
+    lea  r8, [CONST_FRAG_TBL + rax]
+    xor  rcx, rcx
+.cfa_cp:
+    cmp  rcx, 31
+    jge  .cfa_nul
+    mov  dl, byte ptr [rdi + rcx]
+    test dl, dl
+    jz   .cfa_nul
+    mov  byte ptr [r8 + rcx], dl
+    inc  rcx
+    jmp  .cfa_cp
+.cfa_nul:
+    mov  byte ptr [r8 + rcx], 0
+    mov  qword ptr [r8 + 32], rsi
+    inc  qword ptr [CONST_FRAG_COUNT]
+.cfa_d:
+    ret
+
+# const_frag_find(rdi = name_cstr) -> rax = frag_bits (0 if not found)
+const_frag_find:
+    push rbx
+    push r12
+    mov  r12, rdi
+    xor  rbx, rbx
+.cff_l:
+    cmp  rbx, qword ptr [CONST_FRAG_COUNT]
+    jge  .cff_no
+    imul rax, rbx, 40
+    lea  rdi, [CONST_FRAG_TBL + rax]
+    mov  rsi, r12
+    call str_eq
+    test rax, rax
+    jnz  .cff_hit
+    inc  rbx
+    jmp  .cff_l
+.cff_hit:
+    imul rax, rbx, 40
+    mov  rax, qword ptr [CONST_FRAG_TBL + rax + 32]
+    pop  r12
+    pop  rbx
+    ret
+.cff_no:
+    xor  rax, rax
+    pop  r12
+    pop  rbx
+    ret
+
+# emit_frag_taint(rdi = frag_bits, rsi = tok_ptr) -> rax = TAINT_* bits to OR onto LHS
+emit_frag_taint:
+    push rbx
+    push r12
+    push r13
+    mov  r12, rdi                  # frag_bits
+    mov  r13, rsi                  # tok_ptr
+    xor  rbx, rbx                  # out TAINT_* bits
+    mov  rcx, qword ptr [CUR_FN_IDX]
+    test r12, SYM_FRAG_SQL
+    jz   .eft_sh
+    mov  rdi, 51; mov rsi, r13; call emit_diag_tok
+    or   rbx, (SYM_TAINTED | TAINT_SQL)
+    mov  rcx, qword ptr [CUR_FN_IDX]; test rcx, rcx; js .eft_sh
+    imul rcx, rcx, 96; or qword ptr [FN_TBL + rcx + 88], FN_RET_SQL
+.eft_sh:
+    test r12, SYM_FRAG_SHELL
+    jz   .eft_x
+    mov  rdi, 52; mov rsi, r13; call emit_diag_tok
+    or   rbx, (SYM_TAINTED | TAINT_SHELL)
+    mov  rcx, qword ptr [CUR_FN_IDX]; test rcx, rcx; js .eft_x
+    imul rcx, rcx, 96; or qword ptr [FN_TBL + rcx + 88], FN_RET_SHELL
+.eft_x:
+    test r12, SYM_FRAG_XSS
+    jz   .eft_p
+    mov  rdi, 54; mov rsi, r13; call emit_diag_tok
+    or   rbx, (SYM_TAINTED | TAINT_XSS)
+    mov  rcx, qword ptr [CUR_FN_IDX]; test rcx, rcx; js .eft_p
+    imul rcx, rcx, 96; or qword ptr [FN_TBL + rcx + 88], FN_RET_XSS
+.eft_p:
+    test r12, SYM_FRAG_PATH
+    jz   .eft_d
+    mov  rdi, 53; mov rsi, r13; call emit_diag_tok
+    or   rbx, (SYM_TAINTED | TAINT_PATH)
+    mov  rcx, qword ptr [CUR_FN_IDX]; test rcx, rcx; js .eft_d
+    imul rcx, rcx, 96; or qword ptr [FN_TBL + rcx + 88], FN_RET_PATH
+.eft_d:
+    mov  rax, rbx
+    pop  r13
+    pop  r12
+    pop  rbx
+    ret
+
 # ------------------------------------------------------------------
 # Main entry: run_all_checks(rdi = src_buf, rsi = src_len)
 # ------------------------------------------------------------------
@@ -882,6 +1048,7 @@ run_all_checks:
     mov  qword ptr [EDGE_COUNT], 0
     mov  qword ptr [SYM_COUNT], 0
     mov  qword ptr [CONST_SEC_COUNT], 0
+    mov  qword ptr [CONST_FRAG_COUNT], 0
     mov  qword ptr [CUR_FN_IDX], -1
     mov  qword ptr [LAST_DOC_LINE], 0
 
@@ -1024,6 +1191,26 @@ run_all_checks:
     mov  r9, rax                   # RHS tok
     cmp  qword ptr [r9 + 0], 4     # TOK_STR
     jne  .csec_n
+    # Record SQL/shell/XSS/path fragment consts in CONST_FRAG_TBL
+    push r9
+    mov  rdi, qword ptr [r9 + 8]
+    mov  rsi, qword ptr [r9 + 16]
+    call classify_str_frag
+    pop  r9
+    test rax, rax
+    jz   .csec_chk_sec
+    push rax
+    push r9
+    mov  rdi, rbx
+    lea  rsi, [TMP_TOK_STR]
+    call copy_tok_str
+    pop  r9
+    pop  rsi
+    push r9
+    lea  rdi, [TMP_TOK_STR]
+    call const_frag_add
+    pop  r9
+.csec_chk_sec:
     test r14, r14
     jnz  .csec_add
     mov  rdi, qword ptr [r9 + 8]
@@ -1997,6 +2184,153 @@ run_all_checks:
     jmp  .p2_next
 
 .ck_kw_rest:
+    # --- return expr; (AX026 dangling ref, split-string return taint, pass-through wrappers) ---
+    mov  rdi, rbx
+    lea  rsi, [kw_return]
+    call tok_eq
+    test eax, eax
+    jz   .ck_ax018
+    cmp  qword ptr [CUR_FN_IDX], 0
+    jl   .p2_next
+    # Check `return ref x;` or `return mutref x;` -> AX026 dangling local reference
+    lea  rdi, [r12 + 1]
+    call tok_at
+    mov  r8, rax
+    mov  rdi, r8
+    lea  rsi, [kw_ref]
+    call tok_eq
+    test eax, eax
+    jnz  .ret_dangling
+    mov  rdi, r8
+    lea  rsi, [kw_mutref]
+    call tok_eq
+    test eax, eax
+    jz   .ret_scan_init
+.ret_dangling:
+    mov  rdi, 26
+    mov  rsi, r8
+    call emit_diag_tok
+    jmp  .p2_next
+.ret_scan_init:
+    push r12
+    push r14
+    push r15
+    sub  rsp, 32                   # [rsp+0]=has_plus, [rsp+8]=has_ident, [rsp+16]=frag_bits, [rsp+24]=taint_bits
+    mov  qword ptr [rsp + 0], 0
+    mov  qword ptr [rsp + 8], 0
+    mov  qword ptr [rsp + 16], 0
+    mov  qword ptr [rsp + 24], 0
+    lea  r14, [r12 + 1]
+    xor  r15, r15                  # tok count in return expr
+.rs_l:
+    cmp  r14, r13
+    jge  .rs_done
+    mov  rdi, r14
+    call tok_at
+    mov  r8, rax
+    mov  rdi, r8
+    lea  rsi, [p_semi]
+    call tok_eq
+    test eax, eax
+    jnz  .rs_done
+    mov  rdi, r8
+    lea  rsi, [p_rbrace]
+    call tok_eq
+    test eax, eax
+    jnz  .rs_done
+    inc  r15
+    mov  rdi, r8
+    lea  rsi, [p_plus]
+    call tok_eq
+    test eax, eax
+    jz   .rs_chk_str
+    mov  qword ptr [rsp + 0], 1
+    jmp  .rs_n
+.rs_chk_str:
+    cmp  qword ptr [r8 + 0], 4     # TOK_STR
+    jne  .rs_chk_id
+    mov  rdi, qword ptr [r8 + 8]
+    mov  rsi, qword ptr [r8 + 16]
+    call classify_str_frag
+    or   qword ptr [rsp + 16], rax
+    jmp  .rs_n
+.rs_chk_id:
+    cmp  qword ptr [r8 + 0], 1     # TOK_IDENT
+    jne  .rs_n
+    mov  qword ptr [rsp + 8], 1
+    mov  rdi, r8
+    lea  rsi, [TMP_TOK_STR2]
+    call copy_tok_str
+    lea  rdi, [TMP_TOK_STR2]
+    call sym_find
+    test rax, rax
+    jz   .rs_chk_cf
+    mov  rdx, qword ptr [rax + 32]
+    mov  rcx, rdx
+    and  rcx, SYM_FRAG_ALL
+    or   qword ptr [rsp + 16], rcx
+    and  rdx, TAINT_ALL
+    or   qword ptr [rsp + 24], rdx
+    jmp  .rs_n
+.rs_chk_cf:
+    lea  rdi, [TMP_TOK_STR2]
+    call const_frag_find
+    or   qword ptr [rsp + 16], rax
+    # Check if returning a call to a function with FN_RET_* flags
+    lea  rdi, [TMP_TOK_STR2]
+    call fn_find
+    test rax, rax
+    js   .rs_n
+    imul rcx, rax, 96
+    mov  rdx, qword ptr [FN_TBL + rcx + 88]
+    test rdx, FN_RET_SQL;   jz .rsc1; or qword ptr [rsp + 24], (SYM_TAINTED | TAINT_SQL)
+.rsc1:
+    test rdx, FN_RET_SHELL; jz .rsc2; or qword ptr [rsp + 24], (SYM_TAINTED | TAINT_SHELL)
+.rsc2:
+    test rdx, FN_RET_PATH;  jz .rsc3; or qword ptr [rsp + 24], (SYM_TAINTED | TAINT_PATH)
+.rsc3:
+    test rdx, FN_RET_XSS;   jz .rs_n; or qword ptr [rsp + 24], (SYM_TAINTED | TAINT_XSS)
+.rs_n:
+    inc  r14
+    jmp  .rs_l
+.rs_done:
+    mov  rcx, qword ptr [CUR_FN_IDX]
+    imul rcx, rcx, 96
+    # Propagate any TAINT_* bits returned into FN_TBL[cur]+88
+    mov  rdx, qword ptr [rsp + 24]
+    test rdx, TAINT_SQL;   jz .rpr1; or qword ptr [FN_TBL + rcx + 88], FN_RET_SQL
+.rpr1:
+    test rdx, TAINT_SHELL; jz .rpr2; or qword ptr [FN_TBL + rcx + 88], FN_RET_SHELL
+.rpr2:
+    test rdx, TAINT_PATH;  jz .rpr3; or qword ptr [FN_TBL + rcx + 88], FN_RET_PATH
+.rpr3:
+    test rdx, TAINT_XSS;   jz .rpr4; or qword ptr [FN_TBL + rcx + 88], FN_RET_XSS
+.rpr4:
+    # Single-ident return `return raw;` marks helper as pass-through!
+    cmp  r15, 1
+    jne  .rs_chk_concat
+    cmp  qword ptr [rsp + 8], 1
+    jne  .rs_exit
+    or   qword ptr [FN_TBL + rcx + 88], FN_RET_PASSTHROUGH
+    jmp  .rs_exit
+.rs_chk_concat:
+    cmp  qword ptr [rsp + 0], 1    # has_plus
+    jne  .rs_exit
+    cmp  qword ptr [rsp + 8], 1    # has_ident
+    jne  .rs_exit
+    mov  rdi, qword ptr [rsp + 16] # frag_bits
+    test rdi, rdi
+    jz   .rs_exit
+    mov  rsi, rbx
+    call emit_frag_taint
+.rs_exit:
+    add  rsp, 32
+    pop  r15
+    pop  r14
+    pop  r12
+    jmp  .p2_next
+
+.ck_ax018:
     # AX018: null / nil / undefined
     mov  rdi, rbx
     lea  rsi, [kw_null]
@@ -2528,8 +2862,9 @@ run_all_checks:
     push rax
     call add_call_edge
     pop  r15                       # callee fn_idx
-    # Check if any argument passed to callee is SYM_SECRET -> mark FN_TBL[callee]+88 |= 1
+    # Check cross-fn borrows (AX029 aliased mutref args, AX021 moved arg) + secret arg propagation
     lea  r10, [r12 + 2]
+    xor  r14, r14                  # first mutref sym ptr (0 if none yet)
 .cs_arg_l:
     cmp  r10, r13
     jge  .p2_next
@@ -2548,6 +2883,33 @@ run_all_checks:
     jnz  .p2_next
     cmp  qword ptr [r11 + 0], 1
     jne  .cs_arg_n
+    # Check `mutref x` for AX029 aliased mutable arguments
+    mov  rdi, r11
+    lea  rsi, [kw_mutref]
+    call tok_eq
+    test eax, eax
+    jz   .cs_chk_id
+    lea  rdi, [r10 + 1]
+    call tok_at
+    mov  r11, rax
+    cmp  qword ptr [r11 + 0], 1
+    jne  .cs_arg_n
+    mov  rdi, r11; lea rsi, [TMP_TOK_STR2]; call copy_tok_str
+    lea  rdi, [TMP_TOK_STR2]; call sym_find
+    test rax, rax
+    jz   .cs_arg_n
+    test r14, r14
+    jz   .cs_save_mr
+    cmp  r14, rax
+    jne  .cs_arg_n
+    push r10; push r14; push r15
+    mov  rdi, 29; mov rsi, r11; call emit_diag_tok
+    pop  r15; pop r14; pop r10
+    jmp  .cs_arg_n
+.cs_save_mr:
+    mov  r14, rax
+    jmp  .cs_arg_n
+.cs_chk_id:
     mov  rdi, r11
     lea  rsi, [TMP_TOK_STR2]
     call copy_tok_str
@@ -2563,6 +2925,13 @@ run_all_checks:
     or   qword ptr [FN_TBL + rcx + 88], 1
     jmp  .cs_arg_n
 .cs_arg_sym:
+    # Check AX021 if moved value passed across function boundary
+    test qword ptr [rax + 32], SYM_MOVED
+    jz   .cs_arg_sec
+    push rax; push r10; push r14; push r15
+    mov  rdi, 21; mov rsi, r11; call emit_diag_tok
+    pop  r15; pop r14; pop r10; pop rax
+.cs_arg_sec:
     test qword ptr [rax + 32], SYM_SECRET
     jz   .cs_arg_n
     imul rcx, r15, 96
@@ -2706,6 +3075,13 @@ run_all_checks:
     # If sensitive var name initialized to string literal -> AX061!
     cmp  qword ptr [r9 + 0], 4     # TOK_STR
     jne  .dl_rhs_id
+    # Tag SQL/shell/XSS/path fragment strings on let variable!
+    push r9
+    mov  rdi, qword ptr [r9 + 8]
+    mov  rsi, qword ptr [r9 + 16]
+    call classify_str_frag
+    pop  r9
+    or   qword ptr [rsp + 8], rax
     test qword ptr [rsp + 8], SYM_SECRET
     jz   .dl_scan_concat
     cmp  qword ptr [r9 + 16], 4    # len >= 4
@@ -2779,7 +3155,7 @@ run_all_checks:
     call tok_eq
     test eax, eax
     jnz  .dl_mark_src_taint
-    # Check `ident(arg0, ...)` — propagate taint bits/secret from any argument!
+    # Check `ident(arg0, ...)` — propagate callee FN_RET_* flags + arg taint/secret!
     lea  rdi, [r15 + 2]
     call tok_at
     mov  rdi, rax
@@ -2787,6 +3163,21 @@ run_all_checks:
     call tok_eq
     test eax, eax
     jz   .dl_scan_concat
+    # Propagate callee's FN_RET_SQL/SHELL/PATH/XSS flags (already in TMP_TOK_STR2)
+    lea  rdi, [TMP_TOK_STR2]
+    call fn_find
+    test rax, rax
+    js   .dl_arg_scan
+    imul rcx, rax, 96
+    mov  rdx, qword ptr [FN_TBL + rcx + 88]
+    test rdx, FN_RET_SQL;   jz .df1; or qword ptr [rsp + 8], (SYM_TAINTED | TAINT_SQL)
+.df1:
+    test rdx, FN_RET_SHELL; jz .df2; or qword ptr [rsp + 8], (SYM_TAINTED | TAINT_SHELL)
+.df2:
+    test rdx, FN_RET_PATH;  jz .df3; or qword ptr [rsp + 8], (SYM_TAINTED | TAINT_PATH)
+.df3:
+    test rdx, FN_RET_XSS;   jz .dl_arg_scan; or qword ptr [rsp + 8], (SYM_TAINTED | TAINT_XSS)
+.dl_arg_scan:
     lea  r10, [r15 + 3]            # first arg token index
 .dl_arg_l:
     cmp  r10, r13
@@ -2812,10 +3203,17 @@ run_all_checks:
     lea  rdi, [TMP_TOK_STR2]
     call sym_find
     test rax, rax
-    jz   .dl_arg_n
+    jz   .dl_arg_cf
     mov  rdx, qword ptr [rax + 32]
-    and  rdx, (TAINT_ALL | SYM_SECRET)
+    and  rdx, (TAINT_ALL | SYM_SECRET | SYM_FRAG_ALL)
     or   qword ptr [rsp + 8], rdx
+    jmp  .dl_arg_n
+.dl_arg_cf:
+    lea  rdi, [TMP_TOK_STR2]
+    call const_sec_find
+    test rax, rax
+    jz   .dl_arg_n
+    or   qword ptr [rsp + 8], SYM_SECRET
 .dl_arg_n:
     inc  r10
     jmp  .dl_arg_l
@@ -2826,7 +3224,7 @@ run_all_checks:
     mov  r10, rax                  # rhs sym
     mov  r11, qword ptr [r10 + 32]
     mov  rdx, r11
-    and  rdx, (TAINT_ALL | SYM_SECRET)
+    and  rdx, (TAINT_ALL | SYM_SECRET | SYM_FRAG_ALL)
     or   qword ptr [rsp + 8], rdx
     # Check if next tok after rhs ident is `;` (pure move of non-copy value!)
     lea  rdi, [r15 + 2]
@@ -2854,12 +3252,16 @@ run_all_checks:
     mov  qword ptr [LAST_MOVED_TOK], rax
     jmp  .dl_commit
 
-# Scan RHS expression (e.g. `"SELECT " + user_input`) up to `;` to propagate taint/secret!
+# Scan RHS expression (e.g. `head + tail + clean` or `"SELECT " + user_input`) up to `;`!
 .dl_scan_concat:
+    sub  rsp, 24                   # [rsp+0]=has_plus, [rsp+8]=has_ident, [rsp+16]=frag_bits
+    mov  qword ptr [rsp + 0], 0
+    mov  qword ptr [rsp + 8], 0
+    mov  qword ptr [rsp + 16], 0
     lea  r10, [r15 + 1]
 .dl_cc_l:
     cmp  r10, r13
-    jge  .dl_commit
+    jge  .dl_cc_done
     mov  rdi, r10
     call tok_at
     mov  r11, rax
@@ -2867,22 +3269,66 @@ run_all_checks:
     lea  rsi, [p_semi]
     call tok_eq
     test eax, eax
-    jnz  .dl_commit
+    jnz  .dl_cc_done
+    mov  rdi, r11
+    lea  rsi, [p_plus]
+    call tok_eq
+    test eax, eax
+    jz   .dl_cc_str
+    mov  qword ptr [rsp + 0], 1
+    jmp  .dl_cc_n
+.dl_cc_str:
+    cmp  qword ptr [r11 + 0], 4    # TOK_STR
+    jne  .dl_cc_id
+    mov  rdi, qword ptr [r11 + 8]
+    mov  rsi, qword ptr [r11 + 16]
+    call classify_str_frag
+    or   qword ptr [rsp + 16], rax
+    jmp  .dl_cc_n
+.dl_cc_id:
     cmp  qword ptr [r11 + 0], 1
     jne  .dl_cc_n
+    mov  qword ptr [rsp + 8], 1
     mov  rdi, r11
     lea  rsi, [TMP_TOK_STR2]
     call copy_tok_str
     lea  rdi, [TMP_TOK_STR2]
     call sym_find
     test rax, rax
-    jz   .dl_cc_n
+    jz   .dl_cc_cf
     mov  rdx, qword ptr [rax + 32]
+    mov  rcx, rdx
+    and  rcx, SYM_FRAG_ALL
+    or   qword ptr [rsp + 16], rcx
     and  rdx, (TAINT_ALL | SYM_SECRET)
-    or   qword ptr [rsp + 8], rdx
+    or   qword ptr [rsp + 32], rdx   # +24 for sub rsp, 24 -> outer [rsp+8]
+    jmp  .dl_cc_n
+.dl_cc_cf:
+    lea  rdi, [TMP_TOK_STR2]
+    call const_frag_find
+    or   qword ptr [rsp + 16], rax
+    lea  rdi, [TMP_TOK_STR2]
+    call const_sec_find
+    test rax, rax
+    jz   .dl_cc_n
+    or   qword ptr [rsp + 32], SYM_SECRET
 .dl_cc_n:
     inc  r10
     jmp  .dl_cc_l
+.dl_cc_done:
+    cmp  qword ptr [rsp + 0], 1    # has_plus
+    jne  .dl_cc_exit
+    cmp  qword ptr [rsp + 8], 1    # has_ident
+    jne  .dl_cc_exit
+    mov  rdi, qword ptr [rsp + 16] # frag_bits
+    test rdi, rdi
+    jz   .dl_cc_exit
+    mov  rsi, qword ptr [rsp + 24] # saved name tok ptr (outer [rsp+0])
+    call emit_frag_taint
+    or   qword ptr [rsp + 32], rax
+.dl_cc_exit:
+    add  rsp, 24
+    jmp  .dl_commit
 
 # Verified per-sink sanitizer clearing:
 # Gather input taint bits from arg(s) first, then clear ONLY the verified bit!

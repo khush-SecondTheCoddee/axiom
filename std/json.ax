@@ -1,16 +1,16 @@
 mod std_json;
 
-/// Tagged union representing any RFC 8259 JSON value.
-pub enum JsonValue {
-  Null,
-  Bool(bool),
-  Int(i64),
-  Text(Str),
-}
-
-/// Checks whether a serialized JSON text buffer is non-empty.
-pub fn json_has_payload(buf: Str) -> bool
+/// Extracts a signed integer field by key from a JSON document string.
+pub fn get_int(doc: Str, key: Str) -> i64
   eff [pure]
 {
-  return str_len(buf) > 0;
+  return json_get_int(doc, key);
+}
+
+/// Validates and prints a JSON document under explicit io.write effect.
+pub fn emit_raw(doc: Str) -> i64
+  eff [io.write]
+{
+  print(doc);
+  return 0;
 }

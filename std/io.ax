@@ -1,5 +1,21 @@
 mod std_io;
 
+/// Writes bytes to a file path via raw Linux openat/write/close syscalls.
+pub fn write_file_safe(path: Str, data: Str) -> i64
+  eff [io.write]
+  cap [FsWrite]
+{
+  return file_write(path, data);
+}
+
+/// Reads and prints a file via raw Linux openat/read/write/close syscalls.
+pub fn read_print_safe(path: Str) -> i64
+  eff [io.read, io.write]
+  cap [FsRead]
+{
+  return file_read_print(path);
+}
+
 /// Writes a message line to stdout under explicit io.write effect.
 pub fn println_safe(msg: Str) -> i64
   eff [io.write]

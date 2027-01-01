@@ -7,6 +7,27 @@ pub fn digest_eq(left: Secret<Str>, right: Secret<Str>) -> bool
   return const_time_eq(left, right);
 }
 
+/// Computes and prints FIPS 180-4 SHA-256 hex digest with zero libc.
+pub fn hash_sha256(msg: Str) -> i64
+  eff [io.write, crypto]
+{
+  return sha256_hex(msg);
+}
+
+/// Computes and prints RFC 2104 HMAC-SHA256 hex digest with zero libc.
+pub fn mac_hmac_sha256(key: Secret<Str>, msg: Str) -> i64
+  eff [io.write, crypto]
+{
+  return hmac_sha256_hex(key, msg);
+}
+
+/// Returns a 64-bit cryptographic random integer from Linux getrandom(318).
+pub fn random_u64() -> i64
+  eff [rand]
+{
+  return csprng_u64();
+}
+
 /// Sanitizes identifier strings before constructing parameterized SQL queries.
 pub fn sql_safe(raw: Tainted<Str>) -> Sanitized<Str>
   eff [pure]

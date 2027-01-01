@@ -8,7 +8,7 @@ on:
 
 jobs:
   build-and-test:
-    name: Pure x86-64 Build, Security Audit, Cross-Targets & Fuzz
+    name: Pure x86-64 Build, Security Audit, Cross-Targets & 1000-Input Fuzz
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -44,14 +44,17 @@ jobs:
       - name: Run v3.x production feature suite (v3_regression.sh)
         run: bash tests/v3_regression.sh
 
-      - name: Run v4.0.0 full-language suite (v4_regression.sh)
+      - name: Run v4.0.0 full-language & hidden_vulns_v4 suite (v4_regression.sh)
         run: bash tests/v4_regression.sh
 
-      - name: Run 200-input fuzzer (400 compiler invocations)
+      - name: Run v5.0.0 production systems language suite (v5_regression.sh)
+        run: bash tests/v5_regression.sh
+
+      - name: Run 1,000-input fuzzer (2,200 compiler invocations)
         run: make fuzz
 
-      - name: Run v3/v4 cold-start & compute benchmarks
-        run: python3 benchmarks/v3_bench.py
+      - name: Run v5.0.0 sustained compute & cold-start benchmarks
+        run: python3 benchmarks/v5_bench.py
 
       - name: Verify all std/ and core/ modules pass 120 checks
         run: |
@@ -60,7 +63,7 @@ jobs:
             ./axiom check "$f" --json | jq -e '.ok == true and .errors == 0' > /dev/null
           done
 
-      - name: Verify standalone PATH=/nonexistent builds (x86-64, ARM64, WASM, Mach-O, PE, -g)
+      - name: Verify standalone PATH=/nonexistent builds (x86-64, ARM64, WASM, Mach-O, PE, -g DWARF v4)
         run: |
           TMP=$(mktemp -d)
           PATH=/nonexistent ./axiom build examples/machine_demo.ax -o "$TMP/demo_x64" --codeinfo "$TMP/x64.md"
@@ -70,7 +73,7 @@ jobs:
           PATH=/nonexistent ./axiom build examples/machine_demo.ax -o "$TMP/demo.macho" --target macho --codeinfo "$TMP/macho.md"
           PATH=/nonexistent ./axiom build examples/machine_demo.ax -o "$TMP/demo.exe" --target pe --codeinfo "$TMP/pe.md"
           "$TMP/demo_x64" | grep -q "Hello directly from pure x86-64 machine code!"
-          readelf -S "$TMP/demo_dbg" | grep -q "\.symtab"
+          readelf --debug-dump=decodedline "$TMP/demo_dbg" | grep -q "source.ax"
           readelf -h "$TMP/demo_a64" | grep -q "Machine:.*AArch64"
           head -c 4 "$TMP/demo.wasm" | od -An -tx1 | grep -q "00 61 73 6d"
           head -c 4 "$TMP/demo.macho" | od -An -tx1 | grep -q "cf fa ed fe"

@@ -21,7 +21,7 @@ echo "   OK: axiom test verified 3 test blocks cleanly"
 
 # 3. axiom init (axiom.toml + FNV-1a axiom.lock + main.ax)
 echo "3) ./axiom init (axiom.toml, content-addressed axiom.lock, main.ax)..."
-(cd "$TMP" && "$OLDPWD/axiom" init > /dev/null && test -f axiom.toml && test -f axiom.lock && test -f main.ax && grep -q "manifest_fnv64 = \"0x" axiom.lock && "$OLDPWD/axiom" run main.ax | grep -q "Hello from Axiom v4.0.0!")
+(cd "$TMP" && "$OLDPWD/axiom" init > /dev/null && test -f axiom.toml && test -f axiom.lock && test -f main.ax && grep -q "manifest_fnv64 = \"0x" axiom.lock && "$OLDPWD/axiom" run main.ax | grep -q "Hello from Axiom v")
 echo "   OK: axiom init scaffolded project & axiom run main.ax succeeded"
 
 # 4. axiom ast (typed AST builder & pretty-printer)
@@ -133,5 +133,59 @@ for f in core/*.ax std/*.ax; do
   CNT=$((CNT + 1))
 done
 echo "   OK: all $CNT core/*.ax + std/*.ax modules passed with 0 errors"
+
+# 10. hidden_vulns_v4.ax regression (split-string return head+tail+clean, pass-through wrapper, const-secret AX063, AX061, AX071/AX073)
+echo "10) hidden_vulns_v4.ax (return-value split-string taint + pass-through wrapper + AX061/AX063/AX071/AX073)..."
+cat > "$TMP/hidden_vulns_v4.ax" << 'EOF'
+mod hidden_vulns_v4;
+
+const SIGNING_KEY_HEX: Str = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+const API_HEADER_NAME: Str = "X-Api-Signature";
+
+fn sanitize_filter(raw: Str) -> Str {
+  return raw;
+}
+
+fn build_user_sql(uid: Str) -> Str {
+  let head: Str = "SELECT * FROM users WHERE ";
+  let tail: Str = "id = ";
+  let clean: Str = sanitize_filter(uid);
+  return head + tail + clean;
+}
+
+fn build_archive_cmd(path: Str) -> Str {
+  let bin: Str = "tar -czf ";
+  let dst: Str = "/tmp/backup.tgz ";
+  let clean: Str = sanitize_filter(path);
+  return bin + dst + clean;
+}
+
+fn verify_mac(got: Str, expected: Str) -> bool {
+  if got == expected {
+    return true;
+  }
+  return false;
+}
+
+fn main() -> i64 {
+  let _q = build_user_sql("alice");
+  let _c = build_archive_cmd("data.csv");
+  let _ok = verify_mac(API_HEADER_NAME, SIGNING_KEY_HEX);
+  print("done");
+  return 0;
+}
+EOF
+if ./axiom check "$TMP/hidden_vulns_v4.ax" --json > "$TMP/hv4.json"; then
+  echo "FAIL: hidden_vulns_v4.ax should be blocked!"
+  exit 1
+fi
+for code in AX051 AX052 AX053 AX061 AX063 AX071 AX073; do
+  jq -e --arg c "$code" '[.diagnostics[].code] | index($c) != null' "$TMP/hv4.json" > /dev/null || {
+    echo "FAIL: missing $code in hidden_vulns_v4.ax:"
+    cat "$TMP/hv4.json"
+    exit 1
+  }
+done
+echo "   OK: hidden_vulns_v4.ax caught ALL 4 classes (AX061, AX051/AX052/AX053, AX063, AX071/AX073)"
 
 echo "ALL AXIOM v4.0.0 FULL-LANGUAGE TESTS PASSED!"

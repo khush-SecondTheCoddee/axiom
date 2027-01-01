@@ -8,7 +8,7 @@
 - **Compiled machine binary:** `(not built yet)`
 - **Execution backend:** Standalone static ELF64 machine code (zero external tools, zero libc)
 - **Automated checks run:** 120 rules (`AX001`–`AX120`)
-- **Check results:** **24 error(s)**, **2 warning(s)**, **1 note(s)**
+- **Check results:** **25 error(s)**, **2 warning(s)**, **1 note(s)**
 - **Review verdict:** **BLOCKED — Do NOT run until the security/safety errors below are fixed.**
 
 ## 2. Actual Observed Behavior (What This Program Really Touches)
@@ -43,6 +43,7 @@ _No inter-function call edges detected._
 | `error` | `AX061` (Hardcoded secret literal) | 7:22 | API key, token, or password hardcoded. | Load via cap Env. |
 | `error` | `AX061` (Hardcoded secret literal) | 7:22 | API key, token, or password hardcoded. | Load via cap Env. |
 | `error` | `AX064` (Weak hash algorithm) | 8:30 | md5/sha1/crc32 are cryptographically broken. | Use sha256 or argon2id. |
+| `error` | `AX051` (SQL injection risk) | 9:7 | Untrusted input flows into sql.query/exec. | Use sanitize_sql or bind. |
 | `error` | `AX058` (SQL string concatenation) | 9:16 | SQL query built via string + concat. | Use parameterized queries. |
 | `error` | `AX051` (SQL injection risk) | 9:16 | Untrusted input flows into sql.query/exec. | Use sanitize_sql or bind. |
 | `error` | `AX051` (SQL injection risk) | 10:41 | Untrusted input flows into sql.query/exec. | Use sanitize_sql or bind. |

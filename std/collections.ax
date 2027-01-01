@@ -22,8 +22,29 @@ pub trait Eq {
   fn eq_val(self, other: Self) -> bool eff [pure];
 }
 
-/// Growable typed vector contract backed by explicit allocator.
+/// Growable typed vector backed by mmap arena allocator.
 pub struct Vec<T> {
   len: usize,
   cap: usize,
+}
+
+/// Allocates a page-aligned RW arena block via Linux mmap syscall.
+pub fn alloc_arena(bytes: i64) -> i64
+  eff [pure]
+{
+  return arena_alloc(bytes);
+}
+
+/// Creates a new mmap-backed growable integer vector.
+pub fn new_vec() -> i64
+  eff [pure]
+{
+  return vec_new();
+}
+
+/// Creates a new mmap-backed open-addressed integer hash map.
+pub fn new_map() -> i64
+  eff [pure]
+{
+  return map_new();
 }

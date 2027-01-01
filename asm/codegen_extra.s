@@ -41,8 +41,8 @@ compile_ax_to_macho:
     mov  dword ptr [EX_BUF + 4],  0x01000007   # CPU_TYPE_X86_64
     mov  dword ptr [EX_BUF + 8],  3            # CPU_SUBTYPE_X86_64_ALL
     mov  dword ptr [EX_BUF + 12], 2            # MH_EXECUTE
-    mov  dword ptr [EX_BUF + 16], 1            # ncmds = 1 (LC_SEGMENT_64)
-    mov  dword ptr [EX_BUF + 20], 152          # sizeofcmds (72 + 80)
+    mov  dword ptr [EX_BUF + 16], 2            # ncmds = 2 (LC_SEGMENT_64 + LC_MAIN)
+    mov  dword ptr [EX_BUF + 20], 176          # sizeofcmds (72 + 80 + 24)
     mov  dword ptr [EX_BUF + 24], 0x200085     # MH_NOUNDEFS | MH_DYLDLINK | MH_PIE
 
     # LC_SEGMENT_64 (72 bytes at offset 32)
@@ -70,6 +70,12 @@ compile_ax_to_macho:
     mov  qword ptr [EX_BUF + 104 + 40], 16           # size
     mov  dword ptr [EX_BUF + 104 + 48], 512          # offset
     mov  dword ptr [EX_BUF + 104 + 64], 0x80000400   # S_ATTR_PURE_INSTRUCTIONS | SOME_INSTRUCTIONS
+
+    # LC_MAIN (24 bytes at offset 184): entryoff = 512
+    mov  dword ptr [EX_BUF + 184 + 0], 0x80000028    # LC_MAIN
+    mov  dword ptr [EX_BUF + 184 + 4], 24            # cmdsize
+    mov  qword ptr [EX_BUF + 184 + 8], 512           # entryoff
+    mov  qword ptr [EX_BUF + 184 + 16], 0            # stacksize
 
     # Minimal macOS x86-64 exit(0) stub at offset 512:
     #   mov eax, 0x02000001 (SYS_exit); xor edi, edi; syscall
@@ -134,6 +140,11 @@ compile_ax_to_pe:
     mov  dword ptr [EX_BUF + 0x98 + 56], 0x2000       # SizeOfImage
     mov  dword ptr [EX_BUF + 0x98 + 60], 0x200        # SizeOfHeaders
     mov  word  ptr [EX_BUF + 0x98 + 68], 3            # IMAGE_SUBSYSTEM_WINDOWS_CUI
+    mov  word  ptr [EX_BUF + 0x98 + 70], 0x8160       # DllCharacteristics (NX|DYNAMIC_BASE|HIGH_ENTROPY|TSA)
+    mov  qword ptr [EX_BUF + 0x98 + 72], 0x100000     # SizeOfStackReserve
+    mov  qword ptr [EX_BUF + 0x98 + 80], 0x1000       # SizeOfStackCommit
+    mov  qword ptr [EX_BUF + 0x98 + 88], 0x100000     # SizeOfHeapReserve
+    mov  qword ptr [EX_BUF + 0x98 + 96], 0x1000       # SizeOfHeapCommit
     mov  dword ptr [EX_BUF + 0x98 + 108], 16          # NumberOfRvaAndSizes
 
     # Section Header ".text" (40 bytes at 0x188)

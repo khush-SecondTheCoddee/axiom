@@ -1,8 +1,9 @@
-# Axiom (`.ax`) Language Specification — v4.0.0
+# Axiom (`.ax`) Language Specification — v5.0.0
 
 ## 1. Design Goals
-- **Zero external runtime / zero libc**: pure static machine-code executables on Linux `x86_64` and `arm64`, plus WASI WebAssembly `.wasm`.
-- **Security by construction**: 120 static, semantic, ownership, taint-bitmask, secret-entropy, capability, and effect rules (`AX001`–`AX120`).
+- **Zero external runtime / zero libc**: pure static machine-code executables on Linux `x86_64` (full native v5 language + `std_rt.s`) and `arm64`, plus WASI WebAssembly `.wasm`, Mach-O 64 (`LC_MAIN`), and PE32+.
+- **Security by construction**: 120 static, semantic, ownership, cross-function borrow (`AX021`–`AX026`, `AX029`), split-string return taint (`AX051`–`AX054`), secret-entropy (`AX061`), timing-safe (`AX063`), capability, and effect rules (`AX001`–`AX120`).
+- **Debuggability & tooling**: per-statement DWARF v4 `.debug_line` (`-g`), CFG dead-function elimination, linear-scan register tracking, typed AST (`axiom ast`), and stdio LSP v5.0.0 (workspace cross-module `definition`, `rename`, `hover`, `completion`).
 - **Human-reviewable by default**: automatic `CODEINFO.md` plain-English translation on every `build` and `doc`.
 - **AI-native tooling**: deterministic JSON diagnostics (`line:col`), audit-logged suppressions, stdio LSP (`axiom lsp`), AST dump (`axiom ast`), formatter (`axiom fmt`), and sub-millisecond `axiom run`.
 

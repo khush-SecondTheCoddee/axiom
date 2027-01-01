@@ -1,44 +1,38 @@
-# Axiom Engineering Checklist & Roadmap (`v4.0.0`)
+# Axiom Engineering Checklist & Roadmap (`v5.0.0`)
 
-Honest status tracking against the full production-grade systems language specification:
+Honest status tracking across all systems-language layers:
 
 ## Pillar 1 — Core Language & Compiler Features
+- [x] Multi-file module system (`use` / `import`) with DFS circular-import detection (`asm/modules.s`)
+- [x] Full lexer hardening (UTF-8 identifiers, raw strings `r"..."`, exact `line:col`, comment immunity) (`asm/lexer.s`)
+- [x] Inter-procedural effect inference & enforcement (`eff [pure|io.read|io.write|net|proc|env|clock|rand]`) (`asm/checker.s`)
+- [x] Ownership & borrow checking across function boundaries (`AX021`–`AX026`, `AX029`, `AX030`, `AX096`, `AX116`)
+- [x] Native x86-64 codegen for `struct`, `impl` methods, field mutation, tagged `enum` payloads, `Result<T, E>`, `Option<T>`, `match`, and monomorphized `<T>` generics (`asm/codegen_lang.s`)
+- [x] Full control flow (`if`/`else`, `while`, `loop`, `for i in a..b`, `break`, `continue`, short-circuit `&&`/`||`, recursion, indirect function pointers)
+- [x] Compile-time constant folding & CFG reachability dead-function elimination (DCE)
+- [ ] Full lowering of structs/enums/generics to ARM64 & WASM backends (currently x86-64 native)
+- [ ] Exhaustive trait/interface dynamic dispatch & closures capturing environment
 
-| Feature | Status | Details |
-| --- | --- | --- |
-| Multi-File Module System (`use` / `import`) | **Implemented & Tested** | [asm/modules.s](asm/modules.s) resolves relative `import "file.ax";` & `use mod;`, detects circular imports via DFS (`VISITING`/`DONE`), and merges modules for unified cross-file checking. |
-| Full Lexer Hardening (UTF-8, raw strings, crash recovery) | **Implemented & Tested** | [asm/lexer.s](asm/lexer.s) supports UTF-8 identifiers, `r"..."` raw strings, backslash escapes, and graceful EOF/unterminated/deep-nesting recovery (200/200 fuzz inputs passed). |
-| Inter-Procedural Effect Inference & Enforcement | **Implemented & Tested** | Fixed-point call-graph propagation in [asm/checker.s](asm/checker.s) blocks missing `eff [...]` (`AX071`), transitive `pure` violations (`AX072`), and undeclared effects (`AX073`) across merged modules. |
-| Single-Function Ownership & Borrow Checker | **Implemented & Tested** | Enforces `AX021`–`AX025`, `AX030`, `AX096`, `AX116` inside functions. **Next milestone:** extend across return references, structs, and slices. |
-| Generics, Structs, Enums & Pattern Matching | **Planned** | Static checks exist for exhaustiveness (`match`); full ADT codegen & zero-cost monomorphization are planned next. |
-| Constant Folding & Dead-Code Elimination | **Partial (Folding Done)** | [asm/codegen.s](asm/codegen.s) folds `+`, `-`, `*`, `/`, `%` over integer literals & `const` names in `const`, `let`, and `print`. Full CFG dead-function elimination is planned next. |
-
-## Pillar 2 — Built-in Security & Static Analysis Engine
-
-| Feature | Status | Details |
-| --- | --- | --- |
-| Entropy & Pattern Secret Detection (`AX061`) | **Implemented & Tested** | Prefixes (13), broad case-insensitive names, raw hex keys (`>=32`), base64 tokens (`>=24`), and 128-bit unique-char entropy diversity scoring (no FPU/libc). |
-| Inter-Procedural Taint Bitmasks (`AX051`/`AX052`) | **Implemented & Tested** | Tracks `TAINT_SQL`, `TAINT_SHELL`, `TAINT_XSS`, `TAINT_PATH` through aliases, `+` string concatenation, and helper calls. **Next milestone:** struct-field granularity. |
-| Verified Sanitizer Registry (`AX054`) | **Implemented & Tested** | `escape_html` clears only `TAINT_XSS` (still flags SQLi!), `sanitize_sql` clears only `TAINT_SQL`, `sanitize_cmd` clears only `TAINT_SHELL`, `sanitize_path` clears only `TAINT_PATH`. |
-| Cross-Function Timing-Unsafe Equality (`AX063`) | **Implemented & Tested** | Tracks both local `SYM_SECRET` vars and top-level `CONST_SEC_TBL` secret constants passed to callees comparing parameters with `==`/`!=`. |
-| Built-in Constant-Time Intrinsics (`const_time_eq`) | **Implemented & Tested (x86-64 + ARM64 + WASM)** | Branchless XOR/OR-accumulate machine code seeded with `lenA ^ lenB` across all 3 execution targets. |
-| Audit-Logged Suppressions | **Implemented & Tested** | `@allow(AXxxx, "reason")` and `// axiom-ignore: AXxxx reason: ...` require a non-empty reason; unreasoned suppressions are ignored & logged in both `--json` and `CODEINFO.md`. |
+## Pillar 2 — Security & Static Analysis Engine (`AX001`–`AX120`)
+- [x] Entropy & prefix secret detection (`AX061`) incl. hex keys, base64, JWTs, API keys
+- [x] Return-value split-string taint (`AX051`–`AX054`) across `let`/`const` fragments, `head + tail + clean`, and pass-through wrappers (`sanitize_filter(raw) -> raw`)
+- [x] Verified per-sink sanitizer registry (`sanitize_sql`, `sanitize_cmd`, `sanitize_path`, `escape_html`, `sanitize_url`, `sanitize_log`)
+- [x] Cross-function & `const`-secret timing-unsafe equality detection (`AX063`)
+- [x] Branchless `const_time_eq` parity across **x86-64, ARM64, and WASI WASM**
+- [x] Audit-logged suppressions (`@allow(AXxxx, "reason")` + `// axiom-ignore:`)
 
 ## Pillar 3 — Codegen, Runtime & Performance
+- [x] Runtime CPUID AVX2 → `x86-64-v1` fallback (2.02× speedup on 20M modulo loop) & `O(1)` linear sums
+- [x] Zero-libc PIC runtime (`asm/std_rt.s`): FIPS 180-4 SHA-256, RFC 2104 HMAC-SHA256, `getrandom` CSPRNG, UTF-8 scalar count, JSON int parse, `mmap` arena/`Vec`/`Map`, raw Linux file I/O, Prime Sieve, Matrix Multiply
+- [x] Strict W^X (`PF_R | PF_X`) PT_LOAD segments on emitted v5 ELF64 binaries
+- [x] Per-statement DWARF v4 `.debug_line` (`-g`) verified with `readelf --debug-dump=decodedline` (0 warnings)
+- [x] Mach-O 64 (`LC_MAIN`, `entryoff=512`) & PE32+ (`DllCharacteristics=0x8160`, stack/heap reserves) structural headers
+- [ ] Native macOS/Windows CI runner execution & full C FFI (`extern "C"`)
+- [ ] OS threads (`clone`), channels, async `io_uring`, HTTP/TLS networking stack
 
-| Feature | Status | Details |
-| --- | --- | --- |
-| Sustained Compute Optimizations | **Partial (AVX2 + O(1) Done)** | Runtime `CPUID` AVX2 → `x86-64-v1` `cmovge` fallback and `O(1)` linear-sum folding implemented. General register allocation & ARM64 NEON are planned next. |
-| Zero-libc Standard Library (`core/` + `std/`) | **Interface Contracts Audited** | 10 modules (`core/math`, `core/security`, `std/strings`, `std/io`, `std/collections`, `std/crypto`, `std/json`, `std/net`, `std/time`, `std/concurrency`) pass all 120 checks. Full native runtime implementations (TLS/HTTP/JSON/SHA-256) planned next. |
-| Cross-Platform Targets | **5 Emitters Ready** | Static `x86_64` ELF64 (executed natively), static `arm64` ELF64 (`file`/`readelf` + branchless `const_time_eq` opcodes), WASI `.wasm` (magic + `fd_write` + branchless `const_time_eq`), plus structural macOS Mach-O 64 (`--target macho`) & Windows PE32+ (`--target pe`) header/stub emitters. |
-| DWARF Debug Info (`-g`) | **Minimal Implemented & Tested** | [asm/debug_elf.s](asm/debug_elf.s) appends `.symtab`, `.strtab`, `.shstrtab`, and DWARF v4 `.debug_line` header (`readelf -S` verified). Full per-instruction line entries & unwinding planned next. |
-
-## Pillar 4 — Testing, Tooling & Developer Experience
-
-| Feature | Status | Details |
-| --- | --- | --- |
-| GitHub Actions CI & Fuzzing | **Implemented & Tested** | [.github/workflows/ci.yml](.github/workflows/ci.yml) runs clean build, hygiene, `verify_asm.sh` (8), `audit_regression.sh` (10), `v3_regression.sh` (14), `v4_regression.sh` (9), `fuzz.sh` (200 inputs), benchmarks, 10 `core/`+`std/` checks, and all 5 targets + `-g`. |
-| Typed AST, `axiom run`, `axiom test`, `axiom init` | **Implemented & Tested** | [asm/ast.s](asm/ast.s) prints typed AST; `run` executes via raw `fork`/`execve`/`wait4`; `test` verifies test blocks; `init` creates `axiom.toml`, FNV-1a `axiom.lock`, and `main.ax`. |
-| Deterministic Formatter (`axiom fmt`) | **Implemented & Tested** | [asm/fmt.s](asm/fmt.s) strips trailing WS, converts leading tabs → 2 spaces, collapses `;;` → `;`, preserves strings & comments, ensures single trailing newline. |
-| Language Server (LSP) | **Implemented & Tested (Stdio)** | [asm/lsp.s](asm/lsp.s) serves JSON-RPC 2.0 over stdio (`initialize`, `didOpen`/`didChange` → `publishDiagnostics`, `hover`, `definition`, `completion` w/ 18 items, `shutdown`, `exit`). Rename & workspace index planned next. |
-| Spec & Editor Support | **Implemented** | [SPEC.md](SPEC.md) language specification and [editors/vscode/](editors/vscode/package.json) TextMate syntax grammar. |
+## Pillar 4 — Tooling & Verification
+- [x] GitHub Actions CI ([.github/workflows/ci.yml](.github/workflows/ci.yml))
+- [x] Automated fuzzer: **1,000 inputs / 2,200 invocations, 0 crashes** (`tests/fuzz.sh`)
+- [x] Deterministic formatter (`axiom fmt`), typed AST (`axiom ast`), `axiom run`, `axiom test`, `axiom init` (`axiom.toml` + FNV-1a `axiom.lock`)
+- [x] LSP v5.0.0 (`axiom lsp`): diagnostics, hover, completion, workspace-indexed cross-module `definition`, `rename` (`WorkspaceEdit`)
+- [x] Sustained compute benchmarks (`benchmarks/v5_bench.py`: MatMul 64×64, Prime Sieve 100k, SHA-256, JSON parse 10k, cold-start)

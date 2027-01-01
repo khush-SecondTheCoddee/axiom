@@ -848,6 +848,19 @@ save_const:
 # compile_ax_to_elf64(rdi=src_buf, rsi=src_len, rdx=out_path) -> rax = binary bytes (or -1)
 .global compile_ax_to_elf64
 compile_ax_to_elf64:
+    # Check if source uses v5 full-language features (struct/enum/match/if/while/loop/generics/&&/||/std_rt)
+    push rdi
+    push rsi
+    push rdx
+    call src_needs_v5
+    test rax, rax
+    pop  rdx
+    pop  rsi
+    pop  rdi
+    jz   .c_legacy_elf64
+    jmp  compile_ax_v5_elf64
+.c_legacy_elf64:
+    mov  qword ptr [V5_LINE_COUNT], 0
     push rbx
     push r12
     push r13

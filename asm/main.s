@@ -55,7 +55,7 @@ init_toml_path: .asciz "axiom.toml"
 init_lock_path: .asciz "axiom.lock"
 init_main_path: .asciz "main.ax"
 init_toml_body: .asciz "[package]\nname = \"axiom-app\"\nversion = \"0.1.0\"\nedition = \"2027\"\nentry = \"main.ax\"\n\n[capabilities]\nallow = [\"io.write\"]\n\n[security]\nfail_on_error = true\n"
-init_main_body: .asciz "mod app;\n\n/// Entry point for the Axiom application.\nfn main() -> i64 eff [io.write] {\n  print(\"Hello from Axiom v4.0.0!\");\n  return 0;\n}\n"
+init_main_body: .asciz "mod app;\n\n/// Entry point for the Axiom application.\nfn main() -> i64 eff [io.write] {\n  print(\"Hello from Axiom v5.0.0!\");\n  return 0;\n}\n"
 init_lock_pfx:  .asciz "# Axiom content-addressed lockfile (FNV-1a 64-bit)\nlock_version = 1\nmanifest_fnv64 = \"0x"
 init_lock_sfx:  .asciz "\"\n"
 msg_init_ok:    .asciz "Initialized Axiom project (axiom.toml, axiom.lock, main.ax).\n"
@@ -69,7 +69,7 @@ msg_built1_pe:  .asciz "Built structural Windows PE32+ binary `"
 msg_dbg_ok:     .asciz "Appended ELF64 symbols + DWARF v4 .debug_line (-g).\n"
 
 msg_usage:
-    .ascii "Axiom v4.0.0 — Pure x86-64 Machine-Language Compiler (Zero Rust, Zero C, Zero libc)\n\n"
+    .ascii "Axiom v5.0.0 — Pure x86-64 Machine-Language Compiler (Zero Rust, Zero C, Zero libc)\n\n"
     .ascii "USAGE:\n"
     .ascii "  ./axiom build <file.ax> [-o out] [--target x86_64|arm64|wasm|macho|pe] [-g] [--codeinfo path]\n"
     .ascii "  ./axiom run <file.ax>                                Compile & execute in one step (fork/execve)\n"
@@ -85,7 +85,7 @@ msg_usage:
     .ascii "  ./axiom --version                                    Show compiler version\n"
     .byte 0
 
-msg_ver:        .asciz "axiom 4.0.0 (pure x86-64 asm, AST, run/test/init, 5 targets: x86-64/ARM64/WASM/Mach-O/PE, -g DWARF/symtab, LSP w/ def+completion, const_time_eq x86-64/ARM64/WASM)\n"
+msg_ver:        .asciz "axiom 5.0.0 (pure x86-64 asm, structs/enums/match/generics, control flow, DCE+regalloc, zero-libc std/, per-stmt DWARF v4 -g, 5 targets, LSP workspace+def+rename)\n"
 msg_read_err:   .asciz "Error: failed to read input file.\n"
 msg_cycle_err:  .asciz "Error: circular import detected in module dependency graph.\n"
 msg_built1:     .asciz "Built standalone x86-64 ELF64 binary `"
