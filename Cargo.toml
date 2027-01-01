@@ -1,0 +1,19 @@
+[package]
+name = "axiom"
+version = "0.1.0"
+edition = "2021"
+description = "Axiom: AI-native, capability-secure, contract-verified, native-compiled programming language with 120 static checks."
+license = "MIT"
+
+[[bin]]
+name = "axiom"
+path = "src/main.rs"
+
+[lib]
+name = "axiom"
+path = "src/lib.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

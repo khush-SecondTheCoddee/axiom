@@ -1,0 +1,28 @@
+mod bad_ai_code;
+use std.*;
+
+static mut GLOBAL_COUNTER: i64 = 0;
+
+pub fn vulnerable_handler(user_id: Tainted<Str>, token: Secret<Str>, denom: i64) -> Str {
+  let api_key: Str = "sk-live-1234567890abcdef";
+  let weak_sig: Str = crypto.md5(api_key);
+  let q: Str = "SELECT * FROM users WHERE id = " + user_id;
+  let _r1: Result<Str, Err> = sql.query(user_id);
+  let _r2: Result<Str, Err> = fs.read(user_id);
+  let _r3: Result<Str, Err> = proc.exec(user_id);
+  let _r4: Str = http.html(user_id);
+  let _r5: Result<Str, Err> = net.get(user_id);
+  log.info(user_id);
+  print(token);
+  if token == api_key {
+    let _x: i64 = 1 / 0;
+  }
+  let _bad_rx: Str = "(a+)+";
+  let _n: i64 = null;
+  let _f: bool = 1.0 == 1.0;
+  let arr = [1, 2, 3];
+  let _oob: i64 = arr[10];
+  let _ev: i64 = eval("1 + 1");
+  let _res: i64 = denom / 0;
+  return q;
+}

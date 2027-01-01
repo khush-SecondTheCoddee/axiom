@@ -1,0 +1,51 @@
+mod bench_compute;
+
+const LIMIT: i64 = 20000000;
+const FIB_N: i64 = 38;
+const MIX_MUL: i64 = 31;
+const MIX_MOD: i64 = 97;
+
+/// Computes a deterministic integer mix loop to benchmark native throughput.
+pub fn compute_sum(limit: i64) -> i64
+  eff [pure]
+  pre limit > 0
+  post ret >= 0
+  budget alloc 0
+{
+  let mut acc: i64 = 0;
+  for i in 1..limit {
+    acc = acc + ((i * MIX_MUL) % MIX_MOD);
+  }
+  return acc;
+}
+
+/// Computes recursive Fibonacci(38) to benchmark function call overhead.
+pub fn fib_rec(num: i64) -> i64
+  eff [pure]
+  pre num >= 0
+  post ret >= 0
+  budget alloc 0
+{
+  if num <= 1 {
+    return num;
+  }
+  return fib_rec(num - 1) + fib_rec(num - 2);
+}
+
+fn run_bench(_clk: cap Clock) -> i64 eff [io.write, clock] {
+  let t0: i64 = clock_ns();
+  let s: i64 = compute_sum(LIMIT);
+  let t1: i64 = clock_ns();
+  let f: i64 = fib_rec(FIB_N);
+  let t2: i64 = clock_ns();
+  print(s);
+  print(t1 - t0);
+  print(f);
+  print(t2 - t1);
+  return 0;
+}
+
+fn main() -> i64 eff [io.write, clock] {
+  let root_clk: cap Clock = cap_clock();
+  return run_bench(root_clk);
+}

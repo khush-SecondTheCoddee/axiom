@@ -1,0 +1,6 @@
+/target/
+*.o
+*.out
+*.c
+!benchmarks/compare.c
+/tmp/
