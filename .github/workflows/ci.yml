@@ -160,7 +160,7 @@ jobs:
           echo "hello_native_a64 output: $OUT4"
           test "$OUT4" = "Native ARM64 host compiler OK!"
           test -s /tmp/hello_a64.md
-          grep -q "SAFE TO RUN" /tmp/hello_a64.md
+          grep -q "PASS" /tmp/hello_a64.md
           echo "Native AArch64 host-side compiler built, gated, compiled, and executed on real ARM64 silicon!"
 
   macos-native:
