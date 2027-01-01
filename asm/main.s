@@ -1,0 +1,784 @@
+.intel_syntax noprefix
+
+# ------------------------------------------------------------------
+# Axiom v1.0 — Pure x86-64 Machine Language / Assembly Entrypoint
+# ZERO Rust. ZERO Cargo. ZERO C. ZERO libc. ZERO external runtime.
+# ------------------------------------------------------------------
+
+.section .bss
+.align 8
+.global SRC_BUF
+SRC_BUF:        .skip 262144        # 256 KiB source buffer
+.global OUT_BUF
+OUT_BUF:        .skip 262144        # 256 KiB output buffer (JSON / CODEINFO.md)
+OUT_LEN:        .skip 8
+
+.section .rodata
+cmd_check:      .asciz "check"
+cmd_build:      .asciz "build"
+cmd_doc:        .asciz "doc"
+cmd_human:      .asciz "human"
+cmd_checks:     .asciz "checks"
+cmd_explain:    .asciz "explain"
+cmd_version:    .asciz "--version"
+cmd_ver_short:  .asciz "-V"
+cmd_help:       .asciz "help"
+cmd_help_flag:  .asciz "--help"
+flag_json:      .asciz "--json"
+flag_out:       .asciz "-o"
+flag_codeinfo:  .asciz "--codeinfo"
+default_out:    .asciz "axiom_out"
+default_md:     .asciz "CODEINFO.md"
+
+msg_usage:
+    .ascii "Axiom v1.0.0 — Pure x86-64 Machine-Language Compiler (Zero Rust, Zero C, Zero libc)\n\n"
+    .ascii "USAGE:\n"
+    .ascii "  ./axiom build <file.ax> [-o out] [--codeinfo path]   Check (120 rules), emit ELF64, write CODEINFO.md\n"
+    .ascii "  ./axiom check <file.ax> [--json]                     Run all 120 static/security checks\n"
+    .ascii "  ./axiom doc <file.ax> [-o CODEINFO.md]               Translate code to plain English CODEINFO.md\n"
+    .ascii "  ./axiom checks [--json]                              List all 120 enforced checks (AX001-AX120)\n"
+    .ascii "  ./axiom explain <AXxxx> [--json]                     Explain a check rule\n"
+    .ascii "  ./axiom --version                                    Show compiler version\n"
+    .byte 0
+
+msg_ver:        .asciz "axiom 1.0.0 (pure x86-64 assembly, zero libc, 120 checks, auto CODEINFO.md)\n"
+msg_read_err:   .asciz "Error: failed to read input file.\n"
+msg_built1:     .asciz "Built standalone x86-64 ELF64 binary `"
+msg_built2:     .asciz "` ("
+msg_built3:     .asciz " bytes, zero external tools, zero libc).\n"
+msg_md_ok:      .asciz "Generated plain-English review: `"
+msg_md_end:     .asciz "`\n"
+msg_aborted:    .asciz "Compilation aborted: blocking security/safety errors found.\n"
+msg_chk_sum1:   .asciz "\nAxiom check: 120 rules executed -> "
+msg_chk_sum2:   .asciz " error(s), "
+msg_chk_sum3:   .asciz " warning(s), "
+msg_chk_sum4:   .asciz " info(s).\n"
+msg_chk_hdr:    .asciz "Axiom Static & Security Check Registry (120 checks):\n\n"
+msg_unk_cmd:    .asciz "Unknown command. Run `./axiom help` for usage.\n"
+msg_unk_chk:    .asciz "Unknown check ID. Run `./axiom checks` to list AX001-AX120.\n"
+
+# Formatting fragments
+s_nl:           .asciz "\n"
+s_sp:           .asciz "  "
+s_colon_sp:     .asciz ": "
+s_line:         .asciz " (line "
+s_rparen_nl:    .asciz ")\n"
+s_fix_pfx:      .asciz "   = fix: "
+s_cat_lbl:      .asciz "Category:     "
+s_desc_lbl:     .asciz "Description:  "
+s_fix_lbl:      .asciz "Fix hint:     "
+s_af_lbl:       .asciz "Auto-fixable: "
+s_true:         .asciz "true"
+s_false:        .asciz "false"
+s_dash:         .asciz " — "
+
+# JSON fragments
+j_chk_open:     .asciz "{\"total\":120,\"checks\":["
+j_chk_close:    .asciz "]}\n"
+j_comma:        .asciz ","
+j_id:           .asciz "{\"id\":\""
+j_cat:          .asciz "\",\"category\":\""
+j_sev:          .asciz "\",\"severity\":\""
+j_title:        .asciz "\",\"title\":\""
+j_desc:         .asciz "\",\"description\":\""
+j_fix:          .asciz "\",\"fix_hint\":\""
+j_af:           .asciz "\",\"auto_fixable\":"
+j_obj_end:      .asciz "}"
+
+j_res_ok_t:     .asciz "{\"ok\":true,\"checks_run\":120,\"errors\":"
+j_res_ok_f:     .asciz "{\"ok\":false,\"checks_run\":120,\"errors\":"
+j_res_w:        .asciz ",\"warnings\":"
+j_res_i:        .asciz ",\"infos\":"
+j_res_d:        .asciz ",\"diagnostics\":["
+j_d_code:       .asciz "{\"code\":\""
+j_d_sev:        .asciz "\",\"severity\":\""
+j_d_msg:        .asciz "\",\"line\":"
+j_d_col:        .asciz ",\"col\":"
+j_d_hint:       .asciz ",\"hint\":\""
+j_d_end:        .asciz "\"}"
+j_res_close:    .asciz "]}\n"
+
+.text
+.global _start
+_start:
+    # Linux x86-64 startup stack: [rsp]=argc, [rsp+8]=argv[0], [rsp+16]=argv[1]...
+    mov  r12, qword ptr [rsp]       # argc
+    lea  r13, [rsp + 8]             # argv
+    and  rsp, -16                   # 16-byte align stack
+
+    cmp  r12, 2
+    jl   .do_usage
+
+    mov  r14, qword ptr [r13 + 8]   # argv[1]
+
+    mov  rdi, r14
+    lea  rsi, [cmd_version]
+    call str_eq
+    test rax, rax
+    jnz  .do_version
+
+    mov  rdi, r14
+    lea  rsi, [cmd_ver_short]
+    call str_eq
+    test rax, rax
+    jnz  .do_version
+
+    mov  rdi, r14
+    lea  rsi, [cmd_help]
+    call str_eq
+    test rax, rax
+    jnz  .do_usage
+
+    mov  rdi, r14
+    lea  rsi, [cmd_help_flag]
+    call str_eq
+    test rax, rax
+    jnz  .do_usage
+
+    mov  rdi, r14
+    lea  rsi, [cmd_checks]
+    call str_eq
+    test rax, rax
+    jnz  .do_checks
+
+    mov  rdi, r14
+    lea  rsi, [cmd_explain]
+    call str_eq
+    test rax, rax
+    jnz  .do_explain
+
+    mov  rdi, r14
+    lea  rsi, [cmd_check]
+    call str_eq
+    test rax, rax
+    jnz  .do_check
+
+    mov  rdi, r14
+    lea  rsi, [cmd_build]
+    call str_eq
+    test rax, rax
+    jnz  .do_build
+
+    mov  rdi, r14
+    lea  rsi, [cmd_doc]
+    call str_eq
+    test rax, rax
+    jnz  .do_doc
+
+    mov  rdi, r14
+    lea  rsi, [cmd_human]
+    call str_eq
+    test rax, rax
+    jnz  .do_doc
+
+    lea  rdi, [msg_unk_cmd]
+    call eprint_cstr
+    mov  rdi, 1
+    call sys_exit_code
+
+.do_usage:
+    lea  rdi, [msg_usage]
+    call print_cstr
+    xor  rdi, rdi
+    call sys_exit_code
+
+.do_version:
+    lea  rdi, [msg_ver]
+    call print_cstr
+    xor  rdi, rdi
+    call sys_exit_code
+
+# ------------------------------------------------------------------
+# Helper: append check struct as JSON object into OUT_BUF
+# rdi = check_idx (0..119)
+# ------------------------------------------------------------------
+append_check_json:
+    push rbx
+    push r12
+    imul rax, rdi, 56
+    lea  rbx, [CHECKS_TABLE + rax]
+    lea  r12, [OUT_LEN]
+
+    .macro JA str
+        lea rdi, [OUT_BUF]
+        mov rsi, r12
+        lea rdx, [\str]
+        call buf_append_cstr
+    .endm
+    .macro JA_PTR off
+        lea rdi, [OUT_BUF]
+        mov rsi, r12
+        mov rdx, qword ptr [rbx + \off]
+        call buf_append_json_escaped
+    .endm
+
+    JA j_id
+    JA_PTR 0
+    JA j_cat
+    JA_PTR 8
+    JA j_sev
+    JA_PTR 16
+    JA j_title
+    JA_PTR 24
+    JA j_desc
+    JA_PTR 32
+    JA j_fix
+    JA_PTR 40
+    JA j_af
+    cmp  qword ptr [rbx + 48], 0
+    je   .acj_f
+    JA s_true
+    jmp  .acj_e
+.acj_f:
+    JA s_false
+.acj_e:
+    JA j_obj_end
+    pop  r12
+    pop  rbx
+    ret
+
+# ------------------------------------------------------------------
+# axiom checks [--json]
+# ------------------------------------------------------------------
+.do_checks:
+    xor  r15, r15                   # as_json
+    cmp  r12, 3
+    jl   .cks_go
+    mov  rdi, qword ptr [r13 + 16]
+    lea  rsi, [flag_json]
+    call str_eq
+    mov  r15, rax
+.cks_go:
+    test r15, r15
+    jz   .cks_human
+
+    mov  qword ptr [OUT_LEN], 0
+    lea  rdi, [OUT_BUF]
+    lea  rsi, [OUT_LEN]
+    lea  rdx, [j_chk_open]
+    call buf_append_cstr
+
+    xor  rbx, rbx
+.cks_jloop:
+    cmp  rbx, 120
+    jge  .cks_jend
+    test rbx, rbx
+    jz   .cks_nocomma
+    lea  rdi, [OUT_BUF]
+    lea  rsi, [OUT_LEN]
+    lea  rdx, [j_comma]
+    call buf_append_cstr
+.cks_nocomma:
+    mov  rdi, rbx
+    call append_check_json
+    inc  rbx
+    jmp  .cks_jloop
+.cks_jend:
+    lea  rdi, [OUT_BUF]
+    lea  rsi, [OUT_LEN]
+    lea  rdx, [j_chk_close]
+    call buf_append_cstr
+    mov  rdi, 1
+    lea  rsi, [OUT_BUF]
+    mov  rdx, qword ptr [OUT_LEN]
+    mov  rax, 1
+    syscall
+    xor  rdi, rdi
+    call sys_exit_code
+
+.cks_human:
+    lea  rdi, [msg_chk_hdr]
+    call print_cstr
+    xor  rbx, rbx
+.cks_hloop:
+    cmp  rbx, 120
+    jge  .cks_hd
+    imul rax, rbx, 56
+    lea  r14, [CHECKS_TABLE + rax]
+    lea  rdi, [s_sp]
+    call print_cstr
+    mov  rdi, qword ptr [r14 + 0]
+    call print_cstr
+    lea  rdi, [s_sp]
+    call print_cstr
+    mov  rdi, qword ptr [r14 + 16]
+    call print_cstr
+    lea  rdi, [s_sp]
+    call print_cstr
+    mov  rdi, qword ptr [r14 + 24]
+    call print_cstr
+    lea  rdi, [s_nl]
+    call print_cstr
+    inc  rbx
+    jmp  .cks_hloop
+.cks_hd:
+    xor  rdi, rdi
+    call sys_exit_code
+
+# ------------------------------------------------------------------
+# axiom explain <AXxxx> [--json]
+# ------------------------------------------------------------------
+.do_explain:
+    cmp  r12, 3
+    jl   .do_usage
+    mov  r14, qword ptr [r13 + 16]  # check ID
+    xor  r15, r15
+    cmp  r12, 4
+    jl   .exp_find
+    mov  rdi, qword ptr [r13 + 24]
+    lea  rsi, [flag_json]
+    call str_eq
+    mov  r15, rax
+.exp_find:
+    xor  rbx, rbx
+.exp_loop:
+    cmp  rbx, 120
+    jge  .exp_miss
+    imul rax, rbx, 56
+    mov  rsi, qword ptr [CHECKS_TABLE + rax]
+    mov  rdi, r14
+    call str_eq
+    test rax, rax
+    jnz  .exp_hit
+    inc  rbx
+    jmp  .exp_loop
+.exp_miss:
+    lea  rdi, [msg_unk_chk]
+    call eprint_cstr
+    mov  rdi, 1
+    call sys_exit_code
+.exp_hit:
+    test r15, r15
+    jz   .exp_human
+    mov  qword ptr [OUT_LEN], 0
+    mov  rdi, rbx
+    call append_check_json
+    lea  rdi, [OUT_BUF]
+    lea  rsi, [OUT_LEN]
+    lea  rdx, [s_nl]
+    call buf_append_cstr
+    mov  rdi, 1
+    lea  rsi, [OUT_BUF]
+    mov  rdx, qword ptr [OUT_LEN]
+    mov  rax, 1
+    syscall
+    xor  rdi, rdi
+    call sys_exit_code
+.exp_human:
+    imul rax, rbx, 56
+    lea  r14, [CHECKS_TABLE + rax]
+    mov  rdi, qword ptr [r14 + 0]
+    call print_cstr
+    lea  rdi, [s_dash]
+    call print_cstr
+    mov  rdi, qword ptr [r14 + 24]
+    call print_cstr
+    lea  rdi, [s_nl]
+    call print_cstr
+    lea  rdi, [s_cat_lbl]
+    call print_cstr
+    mov  rdi, qword ptr [r14 + 8]
+    call print_cstr
+    lea  rdi, [s_nl]
+    call print_cstr
+    lea  rdi, [s_desc_lbl]
+    call print_cstr
+    mov  rdi, qword ptr [r14 + 32]
+    call print_cstr
+    lea  rdi, [s_nl]
+    call print_cstr
+    lea  rdi, [s_fix_lbl]
+    call print_cstr
+    mov  rdi, qword ptr [r14 + 40]
+    call print_cstr
+    lea  rdi, [s_nl]
+    call print_cstr
+    lea  rdi, [s_af_lbl]
+    call print_cstr
+    cmp  qword ptr [r14 + 48], 0
+    je   .exp_af_f
+    lea  rdi, [s_true]
+    jmp  .exp_af_p
+.exp_af_f:
+    lea  rdi, [s_false]
+.exp_af_p:
+    call print_cstr
+    lea  rdi, [s_nl]
+    call print_cstr
+    xor  rdi, rdi
+    call sys_exit_code
+
+# ------------------------------------------------------------------
+# axiom check <file.ax> [--json]
+# ------------------------------------------------------------------
+.do_check:
+    cmp  r12, 3
+    jl   .do_usage
+    mov  r14, qword ptr [r13 + 16]  # file path
+    xor  r15, r15                   # as_json
+    cmp  r12, 4
+    jl   .ck_read
+    mov  rdi, qword ptr [r13 + 24]
+    lea  rsi, [flag_json]
+    call str_eq
+    mov  r15, rax
+.ck_read:
+    mov  rdi, r14
+    lea  rsi, [SRC_BUF]
+    mov  rdx, 262144
+    call read_file_all
+    test rax, rax
+    js   .err_read
+    mov  rsi, rax
+    lea  rdi, [SRC_BUF]
+    call run_all_checks
+
+    test r15, r15
+    jz   .ck_human
+
+    # JSON output
+    mov  qword ptr [OUT_LEN], 0
+    lea  r14, [OUT_LEN]
+    cmp  qword ptr [ERR_COUNT], 0
+    je   .ck_ok_t
+    lea  rdx, [j_res_ok_f]
+    jmp  .ck_ok_p
+.ck_ok_t:
+    lea  rdx, [j_res_ok_t]
+.ck_ok_p:
+    lea  rdi, [OUT_BUF]
+    mov  rsi, r14
+    call buf_append_cstr
+    lea  rdi, [OUT_BUF]
+    mov  rsi, r14
+    mov  rdx, qword ptr [ERR_COUNT]
+    call buf_append_i64
+    lea  rdi, [OUT_BUF]
+    mov  rsi, r14
+    lea  rdx, [j_res_w]
+    call buf_append_cstr
+    lea  rdi, [OUT_BUF]
+    mov  rsi, r14
+    mov  rdx, qword ptr [WARN_COUNT]
+    call buf_append_i64
+    lea  rdi, [OUT_BUF]
+    mov  rsi, r14
+    lea  rdx, [j_res_i]
+    call buf_append_cstr
+    lea  rdi, [OUT_BUF]
+    mov  rsi, r14
+    mov  rdx, qword ptr [INFO_COUNT]
+    call buf_append_i64
+    lea  rdi, [OUT_BUF]
+    mov  rsi, r14
+    lea  rdx, [j_res_d]
+    call buf_append_cstr
+
+    xor  rbx, rbx
+.ck_jloop:
+    cmp  rbx, qword ptr [DIAG_COUNT]
+    jge  .ck_jend
+    test rbx, rbx
+    jz   .ck_jnocomma
+    lea  rdi, [OUT_BUF]
+    mov  rsi, r14
+    lea  rdx, [j_comma]
+    call buf_append_cstr
+.ck_jnocomma:
+    mov  rax, rbx
+    shl  rax, 5
+    lea  rcx, [DIAG_BUF + rax]
+    mov  r8, qword ptr [rcx + 0]
+    mov  r9, qword ptr [rcx + 8]
+    imul rax, r8, 56
+    lea  r15, [CHECKS_TABLE + rax]
+    push r9
+    lea  rdi, [OUT_BUF]
+    mov  rsi, r14
+    lea  rdx, [j_d_code]
+    call buf_append_cstr
+    lea  rdi, [OUT_BUF]
+    mov  rsi, r14
+    mov  rdx, qword ptr [r15 + 0]
+    call buf_append_cstr
+    lea  rdi, [OUT_BUF]
+    mov  rsi, r14
+    lea  rdx, [j_d_sev]
+    call buf_append_cstr
+    lea  rdi, [OUT_BUF]
+    mov  rsi, r14
+    mov  rdx, qword ptr [r15 + 16]
+    call buf_append_cstr
+    lea  rdi, [OUT_BUF]
+    mov  rsi, r14
+    lea  rdx, [j_d_msg]
+    call buf_append_cstr
+    pop  r9
+    lea  rdi, [OUT_BUF]
+    mov  rsi, r14
+    mov  rdx, r9
+    call buf_append_i64
+    lea  rdi, [OUT_BUF]
+    mov  rsi, r14
+    lea  rdx, [j_d_col]
+    call buf_append_cstr
+    lea  rdi, [OUT_BUF]
+    mov  rsi, r14
+    mov  rdx, 1
+    call buf_append_i64
+    lea  rdi, [OUT_BUF]
+    mov  rsi, r14
+    lea  rdx, [j_d_hint]
+    call buf_append_cstr
+    lea  rdi, [OUT_BUF]
+    mov  rsi, r14
+    mov  rdx, qword ptr [r15 + 40]
+    call buf_append_json_escaped
+    lea  rdi, [OUT_BUF]
+    mov  rsi, r14
+    lea  rdx, [j_d_end]
+    call buf_append_cstr
+    inc  rbx
+    jmp  .ck_jloop
+.ck_jend:
+    lea  rdi, [OUT_BUF]
+    mov  rsi, r14
+    lea  rdx, [j_res_close]
+    call buf_append_cstr
+    mov  rdi, 1
+    lea  rsi, [OUT_BUF]
+    mov  rdx, qword ptr [OUT_LEN]
+    mov  rax, 1
+    syscall
+    jmp  .ck_exit
+
+.ck_human:
+    xor  rbx, rbx
+.ck_hloop:
+    cmp  rbx, qword ptr [DIAG_COUNT]
+    jge  .ck_hsum
+    mov  rax, rbx
+    shl  rax, 5
+    lea  rcx, [DIAG_BUF + rax]
+    mov  r8, qword ptr [rcx + 0]
+    mov  r9, qword ptr [rcx + 8]
+    imul rax, r8, 56
+    lea  r15, [CHECKS_TABLE + rax]
+    push r9
+    mov  rdi, qword ptr [r15 + 16]
+    call print_cstr
+    lea  rdi, [s_sp]
+    call print_cstr
+    mov  rdi, qword ptr [r15 + 0]
+    call print_cstr
+    lea  rdi, [s_colon_sp]
+    call print_cstr
+    mov  rdi, qword ptr [r15 + 24]
+    call print_cstr
+    lea  rdi, [s_line]
+    call print_cstr
+    pop  r9
+    mov  rdi, 1
+    mov  rsi, r9
+    call print_fd_i64
+    lea  rdi, [s_rparen_nl]
+    call print_cstr
+    lea  rdi, [s_fix_pfx]
+    call print_cstr
+    mov  rdi, qword ptr [r15 + 40]
+    call print_cstr
+    lea  rdi, [s_nl]
+    call print_cstr
+    inc  rbx
+    jmp  .ck_hloop
+.ck_hsum:
+    lea  rdi, [msg_chk_sum1]
+    call print_cstr
+    mov  rdi, 1
+    mov  rsi, qword ptr [ERR_COUNT]
+    call print_fd_i64
+    lea  rdi, [msg_chk_sum2]
+    call print_cstr
+    mov  rdi, 1
+    mov  rsi, qword ptr [WARN_COUNT]
+    call print_fd_i64
+    lea  rdi, [msg_chk_sum3]
+    call print_cstr
+    mov  rdi, 1
+    mov  rsi, qword ptr [INFO_COUNT]
+    call print_fd_i64
+    lea  rdi, [msg_chk_sum4]
+    call print_cstr
+.ck_exit:
+    cmp  qword ptr [ERR_COUNT], 0
+    je   .exit_0
+    mov  rdi, 1
+    call sys_exit_code
+.exit_0:
+    xor  rdi, rdi
+    call sys_exit_code
+
+# ------------------------------------------------------------------
+# axiom doc <file.ax> [-o CODEINFO.md]
+# ------------------------------------------------------------------
+.do_doc:
+    cmp  r12, 3
+    jl   .do_usage
+    mov  r14, qword ptr [r13 + 16]  # src_path
+    lea  r15, [default_md]
+    mov  rbx, 3
+.doc_args:
+    cmp  rbx, r12
+    jge  .doc_go
+    mov  rdi, qword ptr [r13 + rbx*8]
+    lea  rsi, [flag_out]
+    call str_eq
+    test rax, rax
+    jnz  .doc_set_o
+    mov  rdi, qword ptr [r13 + rbx*8]
+    lea  rsi, [flag_codeinfo]
+    call str_eq
+    test rax, rax
+    jz   .doc_next
+.doc_set_o:
+    inc  rbx
+    cmp  rbx, r12
+    jge  .doc_go
+    mov  r15, qword ptr [r13 + rbx*8]
+.doc_next:
+    inc  rbx
+    jmp  .doc_args
+.doc_go:
+    mov  rdi, r14
+    lea  rsi, [SRC_BUF]
+    mov  rdx, 262144
+    call read_file_all
+    test rax, rax
+    js   .err_read
+    push rax
+    lea  rdi, [SRC_BUF]
+    mov  rsi, rax
+    call run_all_checks
+    pop  rsi
+    lea  rdi, [SRC_BUF]
+    mov  rdx, r14
+    xor  rcx, rcx
+    mov  r8, r15
+    lea  r9, [OUT_BUF]
+    call write_codeinfo_md
+    lea  rdi, [msg_md_ok]
+    call print_cstr
+    mov  rdi, r15
+    call print_cstr
+    lea  rdi, [msg_md_end]
+    call print_cstr
+    xor  rdi, rdi
+    call sys_exit_code
+
+# ------------------------------------------------------------------
+# axiom build <file.ax> [-o out] [--codeinfo path]
+# ------------------------------------------------------------------
+.do_build:
+    cmp  r12, 3
+    jl   .do_usage
+    mov  r14, qword ptr [r13 + 16]  # src_path
+    lea  r15, [default_out]         # out_bin_path
+    lea  rbp, [default_md]          # codeinfo_path
+    mov  rbx, 3
+.bld_args:
+    cmp  rbx, r12
+    jge  .bld_go
+    mov  rdi, qword ptr [r13 + rbx*8]
+    lea  rsi, [flag_out]
+    call str_eq
+    test rax, rax
+    jz   .bld_try_ci
+    inc  rbx
+    cmp  rbx, r12
+    jge  .bld_go
+    mov  r15, qword ptr [r13 + rbx*8]
+    jmp  .bld_next
+.bld_try_ci:
+    mov  rdi, qword ptr [r13 + rbx*8]
+    lea  rsi, [flag_codeinfo]
+    call str_eq
+    test rax, rax
+    jz   .bld_next
+    inc  rbx
+    cmp  rbx, r12
+    jge  .bld_go
+    mov  rbp, qword ptr [r13 + rbx*8]
+.bld_next:
+    inc  rbx
+    jmp  .bld_args
+.bld_go:
+    mov  rdi, r14
+    lea  rsi, [SRC_BUF]
+    mov  rdx, 262144
+    call read_file_all
+    test rax, rax
+    js   .err_read
+    mov  rbx, rax                   # save src_len
+
+    # 1. Run all 120 checks
+    lea  rdi, [SRC_BUF]
+    mov  rsi, rbx
+    call run_all_checks
+
+    # 2. Always auto-generate plain-English CODEINFO.md
+    lea  rdi, [SRC_BUF]
+    mov  rsi, rbx
+    mov  rdx, r14
+    mov  rcx, r15
+    mov  r8, rbp
+    lea  r9, [OUT_BUF]
+    call write_codeinfo_md
+
+    # 3. Refuse to compile if blocking errors found
+    cmp  qword ptr [ERR_COUNT], 0
+    je   .bld_emit
+    lea  rdi, [msg_aborted]
+    call eprint_cstr
+    lea  rdi, [msg_md_ok]
+    call eprint_cstr
+    mov  rdi, rbp
+    call eprint_cstr
+    lea  rdi, [msg_md_end]
+    call eprint_cstr
+    mov  rdi, 1
+    call sys_exit_code
+
+.bld_emit:
+    # 4. Directly emit standalone static Linux x86-64 ELF64 binary
+    lea  rdi, [SRC_BUF]
+    mov  rsi, rbx
+    mov  rdx, r15
+    call compile_ax_to_elf64
+    test rax, rax
+    js   .err_read
+    push rax
+    lea  rdi, [msg_built1]
+    call print_cstr
+    mov  rdi, r15
+    call print_cstr
+    lea  rdi, [msg_built2]
+    call print_cstr
+    pop  rsi
+    mov  rdi, 1
+    call print_fd_i64
+    lea  rdi, [msg_built3]
+    call print_cstr
+    lea  rdi, [msg_md_ok]
+    call print_cstr
+    mov  rdi, rbp
+    call print_cstr
+    lea  rdi, [msg_md_end]
+    call print_cstr
+    xor  rdi, rdi
+    call sys_exit_code
+
+.err_read:
+    lea  rdi, [msg_read_err]
+    call eprint_cstr
+    mov  rdi, 1
+    call sys_exit_code

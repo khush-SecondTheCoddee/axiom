@@ -1,0 +1,14 @@
+mod machine_demo;
+
+const ANSWER: i64 = 42;
+const YEAR: i64 = 2027;
+
+/// Prints greeting, numeric constants, and HTML-escaped untrusted input.
+fn main() -> i64 eff [io.write] {
+  print("Hello directly from pure x86-64 machine code!");
+  print(ANSWER);
+  print(YEAR);
+  let safe_msg: Sanitized<Str> = escape_html("<script>alert(1)</script>");
+  print(safe_msg);
+  return 0;
+}

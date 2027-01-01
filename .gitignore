@@ -1,6 +1,5 @@
-/target/
 *.o
 *.out
-*.c
-!benchmarks/compare.c
+axiom
+axiom_out
 /tmp/

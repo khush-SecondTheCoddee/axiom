@@ -1,168 +1,92 @@
-# SKILLS.md — AI Agent Guide for Axiom (`.ax`)
+# SKILLS.md — AI Agent Guide for Axiom (`.ax`) v1.0.0
 
-This file gives AI coding agents everything needed to write, verify, auto-repair, translate to plain English (`CODEINFO.md`), test, and compile **Axiom (`.ax`)** programs into standalone Linux x86-64 machine-code binaries (zero external compilers or libc required).
+Axiom is a **pure x86-64 low-level machine-language compiler** (written directly in `asm/*.s`, zero Rust, zero C, zero libc, zero external runtime). It checks `.ax` files against **120 static & security rules (`AX001`–`AX120`)**, emits **standalone static Linux x86-64 ELF64 binaries**, and automatically generates **plain-English `CODEINFO.md` human reviews**.
 
 ---
 
-## 1. Compiler Location & Core Loop
+## 1. Setup & Agent Feedback Loop
 
 ```bash
-AXIOM=./target/release/axiom
+AXIOM=./axiom
+make            # Build ./axiom once using GNU as + ld -nostdlib -static
 ```
 
-Always follow this tight agent feedback loop:
+Once built, `./axiom` runs with **zero external tools** (`PATH=/nonexistent`):
 
-1. **Write** `.ax` source following the canonical rules below.
-2. **Check** with structured JSON diagnostics (runs all 120 checks `AX001`–`AX120`):
+1. **Check** with structured JSON diagnostics (all 120 rules):
    ```bash
    $AXIOM check path/to/file.ax --json
    ```
-3. **Auto-fix** mechanical issues automatically:
-   ```bash
-   $AXIOM fix path/to/file.ax --write --json
-   $AXIOM fmt path/to/file.ax --write
-   ```
-4. **Explain** any unfamiliar diagnostic code (`AX001`–`AX120`):
+2. **Explain** any rule ID (`AX001`–`AX120`):
    ```bash
    $AXIOM explain AX051 --json
    ```
-5. **Re-check** until `"errors": 0` (and `"warnings": 0` with `--strict` when possible).
-6. **Test** built-in `test "..." { ... }` blocks natively (no external tools):
+3. **List** all 120 checks:
    ```bash
-   PATH=/nonexistent $AXIOM test path/to/file.ax
+   $AXIOM checks --json
    ```
-7. **Build** standalone x86-64 ELF64 binary + auto-generate human-readable `CODEINFO.md`:
+4. **Fix** all `"severity": "error"` diagnostics before compiling.
+5. **Build** standalone static ELF64 binary + auto-generate `CODEINFO.md`:
    ```bash
-   PATH=/nonexistent $AXIOM build path/to/file.ax -o out_bin --profile safe
+   PATH=/nonexistent $AXIOM build path/to/file.ax -o out_bin --codeinfo CODEINFO.md
    ```
-   - Use `--profile safe` (default) for runtime overflow, division-by-zero, bounds, and `pre`/`post` contract enforcement.
-   - Use `--profile fast` for stripped single-cycle integer arithmetic.
-   - Use `--backend c --profile fast` only if peak `clang -O3 -march=native -flto` loop speed is explicitly requested.
-8. **Human review artifact**: Always inspect or share the generated `CODEINFO.md` (or run `$AXIOM doc file.ax -o CODEINFO.md`) so humans can verify permissions, verdict (`SAFE TO RUN` / `REVIEW NEEDED` / `BLOCKED`), and step-by-step behavior before executing.
+6. **Translate** any `.ax` file (even blocked/unsafe ones) to plain English for human review:
+   ```bash
+   PATH=/nonexistent $AXIOM doc path/to/file.ax -o CODEINFO.md
+   ```
+7. **Verify** the review verdict in `CODEINFO.md` is **`SAFE TO RUN`** before executing `./out_bin`.
 
 ---
 
-## 2. Canonical Language Syntax Cheat Sheet
+## 2. Canonical Syntax (Current Pure x86-64 Emitter)
 
 ```axiom
-mod my_module;
+mod machine_demo;
 
-const MAX_LIMIT: i64 = 100;
+const ANSWER: i64 = 42;
+const YEAR: i64 = 2027;
 
-/// Public functions MUST have a `///` doc comment (AX119).
-pub fn clamp(val: i64, lo: i64, hi: i64) -> i64
-  eff [pure]
-  pre lo <= hi
-  post ret >= lo && ret <= hi
-  budget alloc 0
-{
-  if val < lo {
-    return lo;
-  }
-  if val > hi {
-    return hi;
-  }
-  return val;
-}
-
+/// Prints greeting, numeric constants, and HTML-escaped untrusted input.
 fn main() -> i64 eff [io.write] {
-  let result: i64 = clamp(50, 0, MAX_LIMIT);
-  print(result);
+  print("Hello directly from pure x86-64 machine code!");
+  print(ANSWER);
+  print(YEAR);
+  let safe_msg: Sanitized<Str> = escape_html("<script>alert(1)</script>");
+  print(safe_msg);
   return 0;
 }
-
-test "clamp enforces bounds" {
-  assert clamp(-1, 0, 10) == 0;
-  assert clamp(15, 0, 10) == 10;
-}
 ```
 
-### Naming & Style Rules
-- **2-space indentation**, no tabs (`AX002`), no trailing whitespace (`AX001`), max 100 chars/line (`AX003`).
-- `snake_case` for functions, variables, parameters, struct fields (`AX007`).
-- `PascalCase` for structs, enums, type aliases (`AX007`).
-- `SCREAMING_SNAKE_CASE` for `const` declarations (`AX007`).
-- Avoid ambiguous single-letter identifiers `l`, `I`, `O` and non-ASCII characters (`AX008`).
-- Extract numeric literals `> 10` (except `100`, `1000`, and inside `const`/`test`) to named `const` values (`AX117`).
-- Max function length: 60 lines (`AX118`); max nesting depth: 5 (`AX010`); max cyclomatic complexity: 12 (`AX099`).
+Currently lowered directly to raw x86-64 machine code by `asm/codegen.s`:
+- `const NAME: i64 = <int>;`
+- `let [mut] name [: T] = <int | "str" | escape_html("...")>;`
+- `print(<"str" | int | const | var | escape_html("...")>);`
+- Automatic HTML escaping (`<`, `>`, `&`, `"`) into `.rodata`
+- Embedded bare-metal x86-64 `__rt_print_i64` routine using `sys_write`
+- Clean `sys_exit(0)` termination
 
 ---
 
-## 3. Hard Security & Type Rules (Never Violate)
+## 3. Hard Rules Enforced by `asm/checker.s`
 
-| Area | Rule | Required Pattern |
-| --- | --- | --- |
-| **No null** | `AX018` forbids `null`, `nil`, `undefined` | Use `Option<T>` (`Some(v)` / `None`) |
-| **No panicking unwrap** | `AX019` forbids `.unwrap()` | Use exhaustive `match` (`AX093`) or `?` |
-| **No ignored errors** | `AX091`, `AX100` forbid discarded `Result` or empty `Err` arm | Handle every `Ok`/`Err` explicitly |
-| **Explicit casts only** | `AX016` forbids implicit numeric coercion | Use `cast<T>(expr)` |
-| **Explicit effects** | `AX071`–`AX079` enforce exact `eff [...]` | `pure`, `io.read`, `io.write`, `net`, `proc`, `env`, `clock`, `rand`, `alloc`, `panic`, `state` |
-| **Capabilities** | `AX041`–`AX050` forbid ambient authority & `static mut` | Pass `cap FsRead`, `cap FsWrite`, `cap Net`, `cap Proc`, `cap Env`, `cap Clock`, `cap Rand` (never `cap All`); acquire root clock only via `cap_clock()` in `main()` |
-| **Taint tracking** | `AX051`–`AX060` block raw `Tainted<Str>` at sinks | Pass through `sanitize_sql`, `sanitize_cmd`, `sanitize_path`, `escape_html`, `sanitize_url`, or `sanitize_log` |
-| **Secrets & crypto** | `AX061`–`AX070` guard keys, leaks, timing, weak algos | Never hardcode secrets (`sk-...`, passwords); never `print`/`log` `Secret<T>`; compare with `crypto.const_eq(a, b)`; avoid `md5`, `sha1`, `des`, `rc4`, `0o777` |
-| **Contracts & bounds** | `AX081`–`AX090` check `pre`, `post`, `budget`, div guards | Guard division parameters with `pre d != 0`; constrain `ret` in `post`; no `pre false` / `post false` / `assert false` |
-| **No wildcard imports** | `AX112` forbids `use foo.*;` | Import explicit symbols; remove unused imports (`AX113`) |
-| **Precedence clarity** | `AX004` flags mixed bitwise/shift/cmp/arith without parens | Always parenthesize mixed operator expressions |
+- **Formatting (`AX001`–`AX006`)**: no trailing whitespace, no tabs (use 2 spaces), max 100 chars/line, no `;;`.
+- **Null & Panic Safety (`AX018`–`AX019`, `AX031`, `AX033`, `AX036`)**: no `null`/`nil`/`undefined`, no `.unwrap()`, no `/ 0` or `% 0`, no `<< 64`, no float literal `==`.
+- **Memory & Global State (`AX027`, `AX050`)**: no `unsafe` without `audit_unsafe`, no `static mut`.
+- **Capabilities (`AX041`–`AX048`)**: declare `cap FsRead`, `cap FsWrite`, `cap Net`, `cap Proc`, `cap Env`, `cap Clock`, `cap Rand` before calling privileged sinks; never use `cap All` or `cap Root`.
+- **Taint & Injection (`AX051`–`AX060`)**: do not pass `Tainted<Str>` straight to `sql.query`, `proc.exec`, `fs.read`, `http.html`, `net.get`, or `log.info`; no `eval(`; no SQL/shell string concat; no ReDoS `(a+)+` / `(.*)*`.
+- **Secrets & Crypto (`AX061`–`AX070`)**: no hardcoded `"sk-"`/`"AKIA"`/`"ghp_"`; never `print(token)` or `token ==` on `Secret<T>`; no `md5`/`sha1`/`rc4`/`des`/`rand.fast`; no `tls_verify: false`; no `0o777`/`0o666`.
+- **Effects, Contracts & AI Hygiene (`AX071`, `AX081`–`AX083`, `AX089`, `AX095`, `AX100`, `AX103`, `AX109`, `AX112`, `AX119`)**: document `pub fn` with `///`; declare `eff [...]`; no `pre false`/`post false`/`assert false`; no `while true` or empty `Err(_) => {}`; no `HashMap` iteration; no wildcard `use mod.*;`.
 
 ---
 
-## 4. Machine-Readable Diagnostic Schema (`--json`)
+## 4. JSON Output Schema
 
-`$AXIOM check <file> --json` outputs:
-
+`./axiom check file.ax --json`:
 ```json
-{
-  "ok": false,
-  "file": "app.ax",
-  "checks_run": 120,
-  "errors": 1,
-  "warnings": 0,
-  "infos": 0,
-  "diagnostics": [
-    {
-      "code": "AX051",
-      "severity": "error",
-      "message": "SQL injection: `Tainted<Str>` passed directly to SQL sink",
-      "file": "app.ax",
-      "line": 12,
-      "col": 18,
-      "start": 240,
-      "end": 247,
-      "hint": "Use parameterized `sql.bind(...)` or `sanitize_sql(...)`.",
-      "fix": null
-    }
-  ]
-}
+{"ok":false,"checks_run":120,"errors":21,"warnings":4,"infos":0,"diagnostics":[{"code":"AX112","severity":"error","line":2,"col":1,"hint":"Import explicit symbols."}]}
 ```
 
-When `"fix"` is non-null, it contains `{"start", "end", "replacement", "description"}` and can be applied directly via `$AXIOM fix <file> --write`.
-
----
-
-## 5. Command Reference
-
-| Command | Purpose |
-| --- | --- |
-| `axiom build <file.ax> [-o out] [--profile safe\|fast] [--backend native\|c] [--codeinfo path]` | Run 120 checks, emit standalone x86-64 ELF64 binary, and auto-generate `CODEINFO.md` |
-| `axiom run <file.ax> [--profile safe\|fast] [--backend native\|c]` | Build, write `CODEINFO.md`, and execute standalone binary |
-| `axiom test <file.ax> [--profile safe\|fast] [--backend native\|c]` | Compile and execute built-in `test "..."` blocks natively |
-| `axiom doc <file.ax> [-o CODEINFO.md]` | Translate any `.ax` file (even unsafe/blocked ones) into plain-English `CODEINFO.md` |
-| `axiom check <file.ax> [--json] [--strict] [--doc]` | Run all 120 static, security, effect, taint, and contract checks |
-| `axiom fix <file.ax> [--write] [--json]` | Auto-apply safe machine-generated `FixEdit` patches |
-| `axiom fmt <file.ax> [--write]` | Canonical 2-space deterministic formatter |
-| `axiom checks [--json] [--category <cat>]` | List all 120 checks across all 12 categories |
-| `axiom explain <AXxxx> [--json]` | Inspect rule metadata, description, and fix hint |
-| `axiom ast <file.ax>` | Print parsed module summary |
-
----
-
-## 6. Available Check Categories (`axiom checks --category <cat>`)
-
-`syntax` (`AX001`–`AX010`) · `types` (`AX011`–`AX020`) · `memory` (`AX021`–`AX030`) · `numerics` (`AX031`–`AX040`) · `capabilities` (`AX041`–`AX050`) · `taint` (`AX051`–`AX060`) · `secrets` (`AX061`–`AX070`) · `effects` (`AX071`–`AX080`) · `contracts` (`AX081`–`AX090`) · `control-flow` (`AX091`–`AX100`) · `concurrency` (`AX101`–`AX110`) · `ai-ergonomics` (`AX111`–`AX120`)
-
----
-
-## 7. Known v0.2.0 Backend Notes
-
-- The default **native x86-64 ELF64** backend emits zero-dependency Linux x86-64 binaries supporting integers, booleans, strings, constants, structs/enum tags (match), functions/recursion, `if`/`else`, `while`, `for start..end`, `break`/`continue`, `arena { ... }`, `assert`, `pre`/`post` guards, overflow/div-zero traps, `print`, `str_len`, `escape_html`, `crypto.const_eq`, `clock_ns`, `cap_clock`, `abs`/`min`/`max`, and native `test` blocks.
-- Use `--backend c` when compiling programs that need floating-point (`f64`), fixed-array C lowering, or peak `-O3 -march=native -flto` optimization.
+`./axiom checks --json`:
+```json
+{"total":120,"checks":[{"id":"AX001","category":"syntax","severity":"warning","title":"Trailing whitespace","description":"...","fix_hint":"...","auto_fixable":true}]}
+```

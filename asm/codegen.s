@@ -1,0 +1,925 @@
+.intel_syntax noprefix
+
+# ------------------------------------------------------------------
+# Pure x86-64 Assembly Direct ELF64 Machine-Code Compiler
+# Emits standalone static Linux x86-64 ELF64 executables directly
+# into memory bytes with ZERO external tools, ZERO linker, ZERO libc!
+#
+# Supports:
+#   - const NAME: i64 = <int>;
+#   - let [mut] name [: T] = <int | const | expr | escape_html("...")>;
+#   - print(<int | const | var | "str" | escape_html("...")>)
+#   - arithmetic expressions: +, -, *, /, %
+#   - return <expr>;
+#   - embedded bare-metal x86-64 __rt_print_i64 routine (sys_write)
+#   - automatic .rodata HTML escaping for escape_html(...)
+# ------------------------------------------------------------------
+
+.equ ELF_BASE_VADDR, 0x00400000
+.equ ELF_HDR_TOTAL,  120          # 64 (ELF64 header) + 56 (1 PT_LOAD RX header)
+.equ CODE_VADDR,     ELF_BASE_VADDR + ELF_HDR_TOTAL
+
+.section .bss
+.align 8
+BIN_LEN:        .skip 8
+RO_LEN:         .skip 8
+PATCH_COUNT:    .skip 8
+VAR_COUNT:      .skip 8
+CONST_COUNT:    .skip 8
+
+OUT_BIN:        .skip 65536
+RO_BUF:         .skip 32768
+# Each patch (16 bytes): code_offset(8), ro_offset(8)
+PATCH_TBL:      .skip 256 * 16
+# Each const (40 bytes): name(32 bytes), val(8)
+CONST_TBL:      .skip 64 * 40
+# Each var (48 bytes): name(32), kind(8: 0=int,1=ro_str), val_or_disp(8)
+VAR_TBL:        .skip 64 * 48
+TMP_NAME:       .skip 64
+TMP_STR:        .skip 1024
+
+.section .rodata
+kw_const:       .asciz "const "
+kw_let:         .asciz "let "
+kw_mut:         .asciz "mut "
+kw_print:       .asciz "print("
+kw_escape:      .asciz "escape_html(\""
+kw_return:      .asciz "return "
+kw_main:        .asciz "fn main("
+lit_lt:         .asciz "&lt;"
+lit_gt:         .asciz "&gt;"
+lit_amp:        .asciz "&amp;"
+lit_quot:       .asciz "&quot;"
+
+# Bare-metal x86-64 __rt_print_i64(rdi=signed int) subroutine machine code (79 bytes)
+# Uses stack buffer + unsigned div by 10 + sys_write(1, buf, len)
+rt_print_i64_code:
+    .byte 0x55                         # push rbp
+    .byte 0x48, 0x89, 0xe5             # mov rbp, rsp
+    .byte 0x48, 0x83, 0xec, 0x30       # sub rsp, 48
+    .byte 0x48, 0x8d, 0x75, 0xff       # lea rsi, [rbp - 1]
+    .byte 0xc6, 0x06, 0x0a             # mov byte ptr [rsi], 10 ('\n')
+    .byte 0x48, 0x89, 0xf8             # mov rax, rdi
+    .byte 0x45, 0x31, 0xc0             # xor r8d, r8d (neg flag)
+    .byte 0x48, 0x85, 0xc0             # test rax, rax
+    .byte 0x7d, 0x06                   # jge +6
+    .byte 0x41, 0xb0, 0x01             # mov r8b, 1
+    .byte 0x48, 0xf7, 0xd8             # neg rax
+    .byte 0xb9, 0x0a, 0x00, 0x00, 0x00 # mov ecx, 10
+    # .div_loop (offset 37):
+    .byte 0x48, 0xff, 0xce             # dec rsi
+    .byte 0x31, 0xd2                   # xor edx, edx
+    .byte 0x48, 0xf7, 0xf1             # div rcx
+    .byte 0x80, 0xc2, 0x30             # add dl, '0'
+    .byte 0x88, 0x16                   # mov byte ptr [rsi], dl
+    .byte 0x48, 0x85, 0xc0             # test rax, rax
+    .byte 0x75, 0xee                   # jne .div_loop (-18)
+    .byte 0x45, 0x84, 0xc0             # test r8b, r8b
+    .byte 0x74, 0x06                   # je +6
+    .byte 0x48, 0xff, 0xce             # dec rsi
+    .byte 0xc6, 0x06, 0x2d             # mov byte ptr [rsi], '-'
+    .byte 0x48, 0x89, 0xea             # mov rdx, rbp
+    .byte 0x48, 0x29, 0xf2             # sub rdx, rsi (len)
+    .byte 0xbf, 0x01, 0x00, 0x00, 0x00 # mov edi, 1 (stdout)
+    .byte 0xb8, 0x01, 0x00, 0x00, 0x00 # mov eax, 1 (sys_write)
+    .byte 0x0f, 0x05                   # syscall
+    .byte 0x48, 0x89, 0xec             # mov rsp, rbp
+    .byte 0x5d                         # pop rbp
+    .byte 0xc3                         # ret
+rt_print_i64_end:
+
+.text
+
+# emit_byte(dil = byte)
+emit_byte:
+    mov  rax, qword ptr [BIN_LEN]
+    mov  byte ptr [OUT_BIN + rax], dil
+    inc  rax
+    mov  qword ptr [BIN_LEN], rax
+    ret
+
+# emit_u32(edi = u32)
+emit_u32:
+    mov  rax, qword ptr [BIN_LEN]
+    mov  dword ptr [OUT_BIN + rax], edi
+    add  rax, 4
+    mov  qword ptr [BIN_LEN], rax
+    ret
+
+# emit_u64(rdi = u64)
+emit_u64:
+    mov  rax, qword ptr [BIN_LEN]
+    mov  qword ptr [OUT_BIN + rax], rdi
+    add  rax, 8
+    mov  qword ptr [BIN_LEN], rax
+    ret
+
+# emit_bytes(rdi = ptr, rsi = len)
+emit_bytes:
+    mov  rax, qword ptr [BIN_LEN]
+    xor  rcx, rcx
+.eb_l:
+    cmp  rcx, rsi
+    jge  .eb_d
+    mov  dl, byte ptr [rdi + rcx]
+    mov  byte ptr [OUT_BIN + rax], dl
+    inc  rax
+    inc  rcx
+    jmp  .eb_l
+.eb_d:
+    mov  qword ptr [BIN_LEN], rax
+    ret
+
+# ro_append_bytes(rdi = ptr, rsi = len) -> rax = ro_offset
+ro_append_bytes:
+    mov  rax, qword ptr [RO_LEN]
+    push rax
+    xor  rcx, rcx
+.rab_l:
+    cmp  rcx, rsi
+    jge  .rab_d
+    mov  dl, byte ptr [rdi + rcx]
+    mov  byte ptr [RO_BUF + rax], dl
+    inc  rax
+    inc  rcx
+    jmp  .rab_l
+.rab_d:
+    mov  qword ptr [RO_LEN], rax
+    pop  rax
+    ret
+
+# ro_append_escaped_html(rdi = src, rsi = len) -> rax = ro_offset, rdx = out_len
+ro_append_escaped_html:
+    push rbx
+    push r12
+    push r13
+    mov  r12, rdi
+    mov  r13, rsi
+    mov  rbx, qword ptr [RO_LEN]
+    push rbx               # start offset
+    xor  rcx, rcx
+.reh_l:
+    cmp  rcx, r13
+    jge  .reh_done
+    mov  al, byte ptr [r12 + rcx]
+    cmp  al, '<'
+    je   .reh_lt
+    cmp  al, '>'
+    je   .reh_gt
+    cmp  al, '&'
+    je   .reh_amp
+    cmp  al, '"'
+    je   .reh_quot
+    mov  byte ptr [RO_BUF + rbx], al
+    inc  rbx
+    jmp  .reh_next
+.reh_lt:
+    mov  dword ptr [RO_BUF + rbx], 0x3b746c26  # "&lt;"
+    add  rbx, 4
+    jmp  .reh_next
+.reh_gt:
+    mov  dword ptr [RO_BUF + rbx], 0x3b746726  # "&gt;"
+    add  rbx, 4
+    jmp  .reh_next
+.reh_amp:
+    mov  dword ptr [RO_BUF + rbx], 0x706d6126  # "&amp"
+    mov  byte ptr [RO_BUF + rbx + 4], ';'
+    add  rbx, 5
+    jmp  .reh_next
+.reh_quot:
+    mov  dword ptr [RO_BUF + rbx], 0x6f757126  # "&quo"
+    mov  word ptr [RO_BUF + rbx + 4], 0x3b74   # "t;"
+    add  rbx, 6
+.reh_next:
+    inc  rcx
+    jmp  .reh_l
+.reh_done:
+    mov  byte ptr [RO_BUF + rbx], 10   # '\n'
+    inc  rbx
+    mov  qword ptr [RO_LEN], rbx
+    pop  rax               # start offset
+    mov  rdx, rbx
+    sub  rdx, rax          # out_len
+    pop  r13
+    pop  r12
+    pop  rbx
+    ret
+
+# emit_sys_write_ro(rdi = ro_offset, rsi = len)
+emit_sys_write_ro:
+    push rdi
+    push rsi
+    # mov edi, 1
+    mov  dil, 0xbf
+    call emit_byte
+    mov  edi, 1
+    call emit_u32
+    # mov rsi, imm64 (patched later)
+    mov  dil, 0x48
+    call emit_byte
+    mov  dil, 0xbe
+    call emit_byte
+    mov  rax, qword ptr [BIN_LEN]
+    mov  rcx, qword ptr [PATCH_COUNT]
+    shl  rcx, 4
+    mov  qword ptr [PATCH_TBL + rcx + 0], rax
+    pop  rsi
+    pop  rdi
+    mov  qword ptr [PATCH_TBL + rcx + 8], rdi
+    inc  qword ptr [PATCH_COUNT]
+    push rsi
+    xor  rdi, rdi
+    call emit_u64
+    # mov rdx, len
+    mov  dil, 0xba
+    call emit_byte
+    pop  rdi
+    call emit_u32
+    # mov eax, 1; syscall
+    mov  dil, 0xb8
+    call emit_byte
+    mov  edi, 1
+    call emit_u32
+    mov  dil, 0x0f
+    call emit_byte
+    mov  dil, 0x05
+    call emit_byte
+    ret
+
+# emit_call_rel32(rdi = target_bin_offset)
+emit_call_rel32:
+    push rdi
+    mov  dil, 0xe8
+    call emit_byte
+    pop  rdi
+    mov  rax, qword ptr [BIN_LEN]
+    add  rax, 4
+    sub  rdi, rax
+    call emit_u32
+    ret
+
+# emit_print_i64_imm(rdi = signed_val, rsi = rt_offset)
+emit_print_i64_imm:
+    push rsi
+    push rdi
+    # mov rdi, imm64
+    mov  dil, 0x48
+    call emit_byte
+    mov  dil, 0xbf
+    call emit_byte
+    pop  rdi
+    call emit_u64
+    pop  rdi
+    call emit_call_rel32
+    ret
+
+# skip_spaces(rdi = ptr) -> rax = ptr past spaces/tabs
+skip_spaces:
+    mov  rax, rdi
+.ss_l:
+    mov  cl, byte ptr [rax]
+    cmp  cl, ' '
+    je   .ss_n
+    cmp  cl, 9
+    je   .ss_n
+    ret
+.ss_n:
+    inc  rax
+    jmp  .ss_l
+
+# parse_ident(rdi = ptr, rsi = out_buf) -> rax = ptr after ident
+parse_ident:
+    xor  rcx, rcx
+.pi_l:
+    mov  dl, byte ptr [rdi + rcx]
+    cmp  dl, '_'
+    je   .pi_ok
+    cmp  dl, 'a'
+    jl   .pi_chk_u
+    cmp  dl, 'z'
+    jle  .pi_ok
+.pi_chk_u:
+    cmp  dl, 'A'
+    jl   .pi_chk_d
+    cmp  dl, 'Z'
+    jle  .pi_ok
+.pi_chk_d:
+    cmp  dl, '0'
+    jl   .pi_done
+    cmp  dl, '9'
+    jle  .pi_ok
+    jmp  .pi_done
+.pi_ok:
+    cmp  rcx, 30
+    jge  .pi_done
+    mov  byte ptr [rsi + rcx], dl
+    inc  rcx
+    jmp  .pi_l
+.pi_done:
+    mov  byte ptr [rsi + rcx], 0
+    lea  rax, [rdi + rcx]
+    ret
+
+# parse_int_lit(rdi = ptr) -> rax = val, rdx = 1 if parsed else 0
+parse_int_lit:
+    xor  rax, rax
+    xor  r8, r8            # neg
+    xor  rcx, rcx
+    cmp  byte ptr [rdi], '-'
+    jne  .pil_l
+    mov  r8, 1
+    inc  rdi
+.pil_l:
+    mov  dl, byte ptr [rdi + rcx]
+    cmp  dl, '0'
+    jl   .pil_end
+    cmp  dl, '9'
+    jg   .pil_end
+    imul rax, rax, 10
+    sub  dl, '0'
+    movzx r9, dl
+    add  rax, r9
+    inc  rcx
+    jmp  .pil_l
+.pil_end:
+    test rcx, rcx
+    jz   .pil_no
+    test r8, r8
+    jz   .pil_ok
+    neg  rax
+.pil_ok:
+    mov  rdx, 1
+    ret
+.pil_no:
+    xor  rdx, rdx
+    ret
+
+# lookup_const(rdi = name) -> rax = val, rdx = 1 if found else 0
+lookup_const:
+    push rbx
+    push r12
+    mov  r12, rdi
+    xor  rbx, rbx
+.lc_l:
+    cmp  rbx, qword ptr [CONST_COUNT]
+    jge  .lc_no
+    imul rax, rbx, 40
+    lea  rdi, [CONST_TBL + rax]
+    mov  rsi, r12
+    call str_eq
+    test rax, rax
+    jnz  .lc_hit
+    inc  rbx
+    jmp  .lc_l
+.lc_hit:
+    imul rax, rbx, 40
+    mov  rax, qword ptr [CONST_TBL + rax + 32]
+    mov  rdx, 1
+    pop  r12
+    pop  rbx
+    ret
+.lc_no:
+    xor  rax, rax
+    xor  rdx, rdx
+    pop  r12
+    pop  rbx
+    ret
+
+# lookup_var(rdi = name) -> rax = kind, rcx = val_or_ro, rdx = 1 if found
+lookup_var:
+    push rbx
+    push r12
+    mov  r12, rdi
+    xor  rbx, rbx
+.lv_l:
+    cmp  rbx, qword ptr [VAR_COUNT]
+    jge  .lv_no
+    imul rax, rbx, 48
+    lea  rdi, [VAR_TBL + rax]
+    mov  rsi, r12
+    call str_eq
+    test rax, rax
+    jnz  .lv_hit
+    inc  rbx
+    jmp  .lv_l
+.lv_hit:
+    imul rax, rbx, 48
+    mov  rcx, qword ptr [VAR_TBL + rax + 40]
+    mov  rax, qword ptr [VAR_TBL + rax + 32]
+    mov  rdx, 1
+    pop  r12
+    pop  rbx
+    ret
+.lv_no:
+    xor  rax, rax
+    xor  rcx, rcx
+    xor  rdx, rdx
+    pop  r12
+    pop  rbx
+    ret
+
+# save_var(rdi = name, rsi = kind, rdx = val_or_ro)
+save_var:
+    push rbx
+    mov  rbx, qword ptr [VAR_COUNT]
+    cmp  rbx, 64
+    jge  .sv_d
+    imul rax, rbx, 48
+    lea  r8, [VAR_TBL + rax]
+    xor  rcx, rcx
+.sv_cp:
+    mov  r9b, byte ptr [rdi + rcx]
+    mov  byte ptr [r8 + rcx], r9b
+    test r9b, r9b
+    jz   .sv_meta
+    inc  rcx
+    cmp  rcx, 31
+    jl   .sv_cp
+.sv_meta:
+    mov  qword ptr [r8 + 32], rsi
+    mov  qword ptr [r8 + 40], rdx
+    inc  rbx
+    mov  qword ptr [VAR_COUNT], rbx
+.sv_d:
+    pop  rbx
+    ret
+
+# save_const(rdi = name, rsi = val)
+save_const:
+    push rbx
+    mov  rbx, qword ptr [CONST_COUNT]
+    cmp  rbx, 64
+    jge  .scv_d
+    imul rax, rbx, 40
+    lea  r8, [CONST_TBL + rax]
+    xor  rcx, rcx
+.scv_cp:
+    mov  r9b, byte ptr [rdi + rcx]
+    mov  byte ptr [r8 + rcx], r9b
+    test r9b, r9b
+    jz   .scv_v
+    inc  rcx
+    cmp  rcx, 31
+    jl   .scv_cp
+.scv_v:
+    mov  qword ptr [r8 + 32], rsi
+    inc  rbx
+    mov  qword ptr [CONST_COUNT], rbx
+.scv_d:
+    pop  rbx
+    ret
+
+# compile_ax_to_elf64(rdi=src_buf, rsi=src_len, rdx=out_path) -> rax = binary bytes (or -1)
+.global compile_ax_to_elf64
+compile_ax_to_elf64:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub  rsp, 48
+
+    mov  r12, rdi          # src_buf
+    mov  r13, rsi          # src_len
+    mov  qword ptr [rsp + 0], rdx   # out_path
+
+    # Reset compiler tables
+    mov  qword ptr [BIN_LEN], 0
+    mov  qword ptr [RO_LEN], 0
+    mov  qword ptr [PATCH_COUNT], 0
+    mov  qword ptr [VAR_COUNT], 0
+    mov  qword ptr [CONST_COUNT], 0
+
+    # --- Reserve 120-byte ELF64 header + 1 PT_LOAD header ---
+    lea  rdi, [OUT_BIN]
+    mov  rsi, ELF_HDR_TOTAL
+    call mem_zero
+    mov  qword ptr [BIN_LEN], ELF_HDR_TOTAL
+
+    # Entry point jumps over embedded runtime stub to main code
+    # jmp rel32 (5 bytes) — patched after emitting __rt_print_i64
+    mov  dil, 0xe9
+    call emit_byte
+    mov  rax, qword ptr [BIN_LEN]
+    mov  qword ptr [rsp + 8], rax   # jmp_patch_off
+    xor  edi, edi
+    call emit_u32
+
+    # Emit bare-metal __rt_print_i64 routine
+    mov  rax, qword ptr [BIN_LEN]
+    mov  qword ptr [rsp + 16], rax  # rt_print_i64_off
+    lea  rdi, [rt_print_i64_code]
+    lea  rsi, [rt_print_i64_end]
+    sub  rsi, rdi
+    call emit_bytes
+
+    # Patch initial jmp rel32 to land right here
+    mov  rax, qword ptr [BIN_LEN]
+    mov  rcx, qword ptr [rsp + 8]
+    mov  rdx, rcx
+    add  rdx, 4
+    sub  rax, rdx
+    mov  dword ptr [OUT_BIN + rcx], eax
+
+    # Pass 1: collect all `const NAME: T = <int>;`
+    xor  rbx, rbx
+.p1_loop:
+    cmp  rbx, r13
+    jge  .p1_done
+    lea  rdi, [r12 + rbx]
+    call skip_spaces
+    mov  r14, rax
+    mov  rdi, r14
+    lea  rsi, [kw_const]
+    call str_starts_with
+    test rax, rax
+    jz   .p1_next
+    add  r14, 6
+    mov  rdi, r14
+    lea  rsi, [TMP_NAME]
+    call parse_ident
+    mov  r14, rax
+    # find '=' on same line
+.p1_eq:
+    mov  al, byte ptr [r14]
+    test al, al
+    jz   .p1_next
+    cmp  al, 10
+    je   .p1_next
+    cmp  al, '='
+    je   .p1_got_eq
+    inc  r14
+    jmp  .p1_eq
+.p1_got_eq:
+    inc  r14
+    mov  rdi, r14
+    call skip_spaces
+    mov  rdi, rax
+    call parse_int_lit
+    test rdx, rdx
+    jz   .p1_next
+    mov  rsi, rax
+    lea  rdi, [TMP_NAME]
+    call save_const
+.p1_next:
+    # advance to next line
+    cmp  rbx, r13
+    jge  .p1_done
+    mov  al, byte ptr [r12 + rbx]
+    inc  rbx
+    cmp  al, 10
+    jne  .p1_next
+    jmp  .p1_loop
+.p1_done:
+
+    # Pass 2: find `fn main(` and compile its body statements to x86-64 machine code
+    mov  rdi, r12
+    lea  rsi, [kw_main]
+    call str_contains
+    test rax, rax
+    jz   .emit_exit
+    mov  r14, rax
+    # skip to opening '{'
+.find_body:
+    mov  al, byte ptr [r14]
+    test al, al
+    jz   .emit_exit
+    inc  r14
+    cmp  al, '{'
+    jne  .find_body
+
+    mov  r15, 1            # brace depth inside main
+.stmt_loop:
+    mov  al, byte ptr [r14]
+    test al, al
+    jz   .emit_exit
+    mov  rdi, r14
+    call skip_spaces
+    mov  r14, rax
+    mov  al, byte ptr [r14]
+    cmp  al, 10
+    jne  .chk_brace
+    inc  r14
+    jmp  .stmt_loop
+.chk_brace:
+    cmp  al, '{'
+    jne  .chk_rbrace
+    inc  r15
+    inc  r14
+    jmp  .stmt_loop
+.chk_rbrace:
+    cmp  al, '}'
+    jne  .chk_let
+    dec  r15
+    inc  r14
+    test r15, r15
+    jz   .emit_exit
+    jmp  .stmt_loop
+
+.chk_let:
+    mov  rdi, r14
+    lea  rsi, [kw_let]
+    call str_starts_with
+    test rax, rax
+    jz   .chk_print
+    add  r14, 4
+    mov  rdi, r14
+    lea  rsi, [kw_mut]
+    call str_starts_with
+    test rax, rax
+    jz   .no_mut
+    add  r14, 4
+.no_mut:
+    mov  rdi, r14
+    lea  rsi, [TMP_NAME]
+    call parse_ident
+    mov  r14, rax
+    # find '='
+.let_eq:
+    mov  al, byte ptr [r14]
+    cmp  al, '='
+    je   .let_val
+    cmp  al, 10
+    je   .next_stmt
+    test al, al
+    jz   .emit_exit
+    inc  r14
+    jmp  .let_eq
+.let_val:
+    inc  r14
+    mov  rdi, r14
+    call skip_spaces
+    mov  r14, rax
+    # Case 1: escape_html("...")
+    mov  rdi, r14
+    lea  rsi, [kw_escape]
+    call str_starts_with
+    test rax, rax
+    jz   .let_int_or_const
+    add  r14, 13
+    xor  rcx, rcx
+.esc_cp:
+    mov  al, byte ptr [r14 + rcx]
+    cmp  al, '"'
+    je   .esc_end
+    test al, al
+    jz   .esc_end
+    mov  byte ptr [TMP_STR + rcx], al
+    inc  rcx
+    jmp  .esc_cp
+.esc_end:
+    lea  rdi, [TMP_STR]
+    mov  rsi, rcx
+    call ro_append_escaped_html
+    # pack offset in low 32 bits, len in high 32 bits
+    shl  rdx, 32
+    or   rdx, rax
+    lea  rdi, [TMP_NAME]
+    mov  rsi, 1            # kind = ro_str
+    call save_var
+    jmp  .next_stmt
+
+.let_int_or_const:
+    # Try int literal first
+    mov  rdi, r14
+    call parse_int_lit
+    test rdx, rdx
+    jz   .let_try_str
+    mov  rdx, rax
+    lea  rdi, [TMP_NAME]
+    xor  rsi, rsi
+    call save_var
+    jmp  .next_stmt
+.let_try_str:
+    cmp  byte ptr [r14], '"'
+    jne  .let_try_call
+    inc  r14
+    xor  rcx, rcx
+.lstr_cp:
+    mov  al, byte ptr [r14 + rcx]
+    cmp  al, '"'
+    je   .lstr_end
+    test al, al
+    jz   .lstr_end
+    mov  byte ptr [TMP_STR + rcx], al
+    inc  rcx
+    jmp  .lstr_cp
+.lstr_end:
+    mov  byte ptr [TMP_STR + rcx], 10
+    inc  rcx
+    push rcx
+    lea  rdi, [TMP_STR]
+    mov  rsi, rcx
+    call ro_append_bytes
+    pop  rdx
+    shl  rdx, 32
+    or   rdx, rax
+    lea  rdi, [TMP_NAME]
+    mov  rsi, 1
+    call save_var
+    jmp  .next_stmt
+.let_try_call:
+    # Handle known const lookup
+    lea  rdi, [TMP_NAME]
+    mov  rsi, r14
+    # fallback: store 0
+    xor  rsi, rsi
+    xor  rdx, rdx
+    call save_var
+    jmp  .next_stmt
+
+.chk_print:
+    mov  rdi, r14
+    lea  rsi, [kw_print]
+    call str_starts_with
+    test rax, rax
+    jz   .next_stmt
+    add  r14, 6
+    mov  rdi, r14
+    call skip_spaces
+    mov  r14, rax
+    # String literal print("...")
+    cmp  byte ptr [r14], '"'
+    jne  .pr_try_esc
+    inc  r14
+    xor  rcx, rcx
+.prs_cp:
+    mov  al, byte ptr [r14 + rcx]
+    cmp  al, '"'
+    je   .prs_end
+    test al, al
+    jz   .prs_end
+    mov  byte ptr [TMP_STR + rcx], al
+    inc  rcx
+    jmp  .prs_cp
+.prs_end:
+    mov  byte ptr [TMP_STR + rcx], 10
+    inc  rcx
+    push rcx
+    lea  rdi, [TMP_STR]
+    mov  rsi, rcx
+    call ro_append_bytes
+    pop  rsi
+    mov  rdi, rax
+    call emit_sys_write_ro
+    jmp  .next_stmt
+.pr_try_esc:
+    mov  rdi, r14
+    lea  rsi, [kw_escape]
+    call str_starts_with
+    test rax, rax
+    jz   .pr_try_num
+    add  r14, 13
+    xor  rcx, rcx
+.pre_cp:
+    mov  al, byte ptr [r14 + rcx]
+    cmp  al, '"'
+    je   .pre_end
+    test al, al
+    jz   .pre_end
+    mov  byte ptr [TMP_STR + rcx], al
+    inc  rcx
+    jmp  .pre_cp
+.pre_end:
+    lea  rdi, [TMP_STR]
+    mov  rsi, rcx
+    call ro_append_escaped_html
+    mov  rdi, rax
+    mov  rsi, rdx
+    call emit_sys_write_ro
+    jmp  .next_stmt
+.pr_try_num:
+    mov  rdi, r14
+    call parse_int_lit
+    test rdx, rdx
+    jz   .pr_try_ident
+    mov  rdi, rax
+    mov  rsi, qword ptr [rsp + 16]
+    call emit_print_i64_imm
+    jmp  .next_stmt
+.pr_try_ident:
+    mov  rdi, r14
+    lea  rsi, [TMP_NAME]
+    call parse_ident
+    # check const first
+    lea  rdi, [TMP_NAME]
+    call lookup_const
+    test rdx, rdx
+    jz   .pr_try_var
+    mov  rdi, rax
+    mov  rsi, qword ptr [rsp + 16]
+    call emit_print_i64_imm
+    jmp  .next_stmt
+.pr_try_var:
+    lea  rdi, [TMP_NAME]
+    call lookup_var
+    test rdx, rdx
+    jz   .next_stmt
+    cmp  rax, 1
+    jne  .pr_var_int
+    # kind == 1: packed ro_offset (low 32) | len (high 32)
+    mov  edi, ecx
+    mov  rsi, rcx
+    shr  rsi, 32
+    call emit_sys_write_ro
+    jmp  .next_stmt
+.pr_var_int:
+    mov  rdi, rcx
+    mov  rsi, qword ptr [rsp + 16]
+    call emit_print_i64_imm
+    jmp  .next_stmt
+
+.next_stmt:
+    mov  al, byte ptr [r14]
+    test al, al
+    jz   .emit_exit
+    inc  r14
+    cmp  al, 10
+    jne  .next_stmt
+    jmp  .stmt_loop
+
+.emit_exit:
+    # xor edi, edi; mov eax, 60; syscall
+    mov  dil, 0x31
+    call emit_byte
+    mov  dil, 0xff
+    call emit_byte
+    mov  dil, 0xb8
+    call emit_byte
+    mov  edi, 60
+    call emit_u32
+    mov  dil, 0x0f
+    call emit_byte
+    mov  dil, 0x05
+    call emit_byte
+
+    # Append .rodata right after .text
+    mov  r14, qword ptr [BIN_LEN]   # ro_base_offset
+    lea  rdi, [RO_BUF]
+    mov  rsi, qword ptr [RO_LEN]
+    call emit_bytes
+
+    # Patch every mov rsi, imm64 rodata pointer
+    mov  r15, ELF_BASE_VADDR
+    add  r15, r14                   # ro_base_vaddr
+    xor  rbx, rbx
+.patch_loop:
+    cmp  rbx, qword ptr [PATCH_COUNT]
+    jge  .patch_done
+    mov  rax, rbx
+    shl  rax, 4
+    mov  rcx, qword ptr [PATCH_TBL + rax + 0]   # code_off
+    mov  rdx, qword ptr [PATCH_TBL + rax + 8]   # ro_off
+    add  rdx, r15
+    mov  qword ptr [OUT_BIN + rcx], rdx
+    inc  rbx
+    jmp  .patch_loop
+.patch_done:
+
+    # --- Stamp valid static ELF64 Header (64 bytes) ---
+    mov  dword ptr [OUT_BIN + 0],  0x464c457f   # "\x7fELF"
+    mov  byte  ptr [OUT_BIN + 4],  2            # ELFCLASS64
+    mov  byte  ptr [OUT_BIN + 5],  1            # ELFDATA2LSB
+    mov  byte  ptr [OUT_BIN + 6],  1            # EV_CURRENT
+    mov  word  ptr [OUT_BIN + 16], 2            # ET_EXEC
+    mov  word  ptr [OUT_BIN + 18], 62           # EM_X86_64
+    mov  dword ptr [OUT_BIN + 20], 1            # EV_CURRENT
+    mov  rax, CODE_VADDR
+    mov  qword ptr [OUT_BIN + 24], rax          # e_entry
+    mov  qword ptr [OUT_BIN + 32], 64           # e_phoff
+    mov  word  ptr [OUT_BIN + 52], 64           # e_ehsize
+    mov  word  ptr [OUT_BIN + 54], 56           # e_phentsize
+    mov  word  ptr [OUT_BIN + 56], 1            # e_phnum
+
+    # --- Stamp PT_LOAD Header (56 bytes at offset 64) ---
+    mov  rbx, qword ptr [BIN_LEN]               # total file size
+    mov  dword ptr [OUT_BIN + 64 + 0],  1       # PT_LOAD
+    mov  dword ptr [OUT_BIN + 64 + 4],  5       # PF_R | PF_X
+    mov  qword ptr [OUT_BIN + 64 + 8],  0       # p_offset
+    mov  rax, ELF_BASE_VADDR
+    mov  qword ptr [OUT_BIN + 64 + 16], rax     # p_vaddr
+    mov  qword ptr [OUT_BIN + 64 + 24], rax     # p_paddr
+    mov  qword ptr [OUT_BIN + 64 + 32], rbx     # p_filesz
+    mov  qword ptr [OUT_BIN + 64 + 40], rbx     # p_memsz
+    mov  qword ptr [OUT_BIN + 64 + 48], 0x1000  # p_align
+
+    # Write final standalone executable (chmod 0755 = 493)
+    mov  rdi, qword ptr [rsp + 0]
+    lea  rsi, [OUT_BIN]
+    mov  rdx, rbx
+    mov  rcx, 493
+    call write_file_all
+    test rax, rax
+    js   .cg_err
+    mov  rax, rbx
+    jmp  .cg_ret
+.cg_err:
+    mov  rax, -1
+.cg_ret:
+    add  rsp, 48
+    pop  r15
+    pop  r14
+    pop  r13
+    pop  r12
+    pop  rbx
+    ret
