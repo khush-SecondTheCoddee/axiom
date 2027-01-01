@@ -1,8 +1,17 @@
-# Axiom (`.ax`) v5.0.0 — Pure x86-64 Production Systems Language
+# Axiom (`.ax`) v6.0.0 — Pure x86-64 Production Systems Language
 
 **Zero Rust. Zero C. Zero Python. Zero Node. Zero libc. Zero external runtime.**
 
-Axiom is an AI-native, capability-secure, low-level programming language whose **entire compiler (`209,864 B` static ELF64), multi-file module resolver, UTF-8/raw-string lexer, typed AST builder (`axiom ast`), formatter (`axiom fmt`), stdio JSON-RPC 2.0 Language Server (`axiom lsp` with workspace indexing, cross-module `definition`, `rename`, `hover`, `completion`), one-step runner (`axiom run`), test runner (`axiom test`), project scaffolder (`axiom init`), semantic/ownership/cross-function borrow/call-graph analyzer, 120-rule security checker (`AX001`–`AX120`), plain-English `CODEINFO.md` translator, per-statement DWARF v4 `-g` debug appender, zero-libc `std_rt.s` runtime (FIPS 180-4 SHA-256, RFC 2104 HMAC-SHA256, `getrandom` CSPRNG, UTF-8, JSON, `mmap` arena/`Vec`/`Map`, raw Linux file I/O, Sieve, MatMul), and direct x86-64 ELF64, ARM64 ELF64, WASI WebAssembly, Mach-O 64 (`LC_MAIN`), and PE32+ emitters** are written in **pure x86-64 Assembly (`asm/*.s`)**.
+Axiom is an AI-native, capability-secure, low-level programming language whose **entire compiler (`238 KB` static ELF64, 20 pure `.s` objects), multi-file module resolver, UTF-8/raw-string lexer, typed AST (`axiom ast`), formatter (`axiom fmt`), stdio LSP v5.0.0 (`axiom lsp`), one-step runner (`axiom run`), test runner (`axiom test`), project scaffolder (`axiom init`), semantic/ownership/cross-function borrow/call-graph analyzer, 120-rule security checker (`AX001`–`AX120`), plain-English `CODEINFO.md` translator, per-statement DWARF v4 `-g` appender, zero-libc `std_rt.s` runtime (SHA-256, HMAC-SHA256, `getrandom` CSPRNG, UTF-8, JSON, `mmap` arena/`Vec`/`Map`, raw Linux file I/O, OS threads via `clone`+`futex`, `epoll` async I/O, TCP loopback HTTP/1.1, Sieve, MatMul), ELF64 `ET_REL` C FFI emitter (`axiom build-obj`), and direct x86-64 ELF64, ARM64 ELF64, WASI WebAssembly, Mach-O 64 (`LC_MAIN`), and PE32+ emitters** are written in **pure x86-64 Assembly (`asm/*.s`)**.
+
+---
+
+## What's New in v6.0.0
+1. **ARM64 & WASM Lowering for `struct`/`enum`/`Result`/`match`/Generics:** [codegen_arm64_v6.s](asm/codegen_arm64_v6.s) (`808 B` `EM_AARCH64` ELF64 with `SYS_WRITE=64`/`SYS_EXIT=93` & runtime decimal print) and [codegen_wasm_v6.s](asm/codegen_wasm_v6.s) (`804 B` WASI `.wasm` with linear-memory `i32.store`/`i32.load`/`i32.eq`/`if`/`else`/`end`).
+2. **OS Threads, Async `epoll` I/O & Loopback TCP/HTTP/1.1:** Zero-libc Linux syscalls in [std_rt.s](asm/std_rt.s): `thread_parallel_sum(4, 10000)` (`clone`+`mmap` stacks+`lock xadd`+`futex` = `50005000`, `751 B`), `epoll_async_echo(424242)` (`pipe2`+`epoll_create1`+`epoll_ctl`+`epoll_wait`, `511 B`), and `http_loopback_status()` (`socket`/`bind`/`getsockname`/`listen`/`fork`/`connect`/`accept`/`GET /health` -> `200 OK`, `873 B`).
+3. **True C FFI (`extern "C"`):** [codegen_ffi.s](asm/codegen_ffi.s) emits genuine System V AMD64 ELF64 `ET_REL` objects (`axiom build-obj`) with `R_X86_64_PLT32` relocations and `.note.GNU-stack` (zero linker warnings). Tested linking natively with `gcc` against C functions (`C_FFI_OK=142`).
+4. **Native Multi-OS CI Matrix (zero QEMU):** [.github/workflows/ci.yml](.github/workflows/ci.yml) runs `ubuntu-latest` (x86-64), **`ubuntu-24.04-arm` (native AArch64 silicon execution!)**, **`macos-latest` (`otool` Mach-O 64 verification)**, and **`windows-latest` (native PE32+ `demo.exe` execution)**.
+5. **TLS 1.3 Note (honest):** [std/tls.ax](std/tls.ax) provides HMAC-SHA256 key-schedule helpers + loopback HTTP/1.1; full X.509/AES-GCM TLS 1.3 framing is intended to link OpenSSL/rustls through `extern "C"` FFI.
 
 ---
 

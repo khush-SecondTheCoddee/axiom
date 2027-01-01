@@ -259,6 +259,13 @@ a64_parse_int:
 # compile_ax_to_arm64(rdi=src_buf, rsi=src_len, rdx=out_path) -> rax = bytes (or -1)
 .global compile_ax_to_arm64
 compile_ax_to_arm64:
+    push rdi; push rsi; push rdx
+    call src_needs_a64_v6
+    test rax, rax
+    pop  rdx; pop rsi; pop rdi
+    jz   .a64_legacy
+    jmp  compile_ax_v6_arm64
+.a64_legacy:
     push rbx
     push r12
     push r13

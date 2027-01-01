@@ -213,6 +213,13 @@ w_emit_cteq:
 # compile_ax_to_wasm(rdi = src, rsi = src_len, rdx = out_path) -> rax = bytes written (or -1)
 .global compile_ax_to_wasm
 compile_ax_to_wasm:
+    push rdi; push rsi; push rdx
+    call src_needs_wasm_v6
+    test rax, rax
+    pop  rdx; pop rsi; pop rdi
+    jz   .wasm_legacy
+    jmp  compile_ax_v6_wasm
+.wasm_legacy:
     push rbx
     push r12
     push r13

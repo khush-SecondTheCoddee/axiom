@@ -25,6 +25,10 @@ cmd_run:        .asciz "run"
 cmd_test:       .asciz "test"
 cmd_init:       .asciz "init"
 cmd_ast:        .asciz "ast"
+cmd_build_obj:  .asciz "build-obj"
+default_obj:    .asciz "axiom.o"
+msg_obj_ok:     .asciz "Built ELF64 ET_REL object (extern \"C\" FFI ready): `"
+msg_obj_sfx:    .asciz "`\n"
 cmd_doc:        .asciz "doc"
 cmd_human:      .asciz "human"
 cmd_fmt:        .asciz "fmt"
@@ -69,9 +73,10 @@ msg_built1_pe:  .asciz "Built structural Windows PE32+ binary `"
 msg_dbg_ok:     .asciz "Appended ELF64 symbols + DWARF v4 .debug_line (-g).\n"
 
 msg_usage:
-    .ascii "Axiom v5.0.0 — Pure x86-64 Machine-Language Compiler (Zero Rust, Zero C, Zero libc)\n\n"
+    .ascii "Axiom v6.0.0 — Pure x86-64 Machine-Language Compiler (Zero Rust, Zero C, Zero libc)\n\n"
     .ascii "USAGE:\n"
     .ascii "  ./axiom build <file.ax> [-o out] [--target x86_64|arm64|wasm|macho|pe] [-g] [--codeinfo path]\n"
+    .ascii "  ./axiom build-obj <file.ax> [-o out.o]               Emit ELF64 ET_REL object (extern \"C\" FFI)\n"
     .ascii "  ./axiom run <file.ax>                                Compile & execute in one step (fork/execve)\n"
     .ascii "  ./axiom test <file.ax>                               Verify 120 checks + run test blocks\n"
     .ascii "  ./axiom init                                         Scaffold axiom.toml, axiom.lock, main.ax\n"
@@ -85,7 +90,7 @@ msg_usage:
     .ascii "  ./axiom --version                                    Show compiler version\n"
     .byte 0
 
-msg_ver:        .asciz "axiom 5.0.0 (pure x86-64 asm, structs/enums/match/generics, control flow, DCE+regalloc, zero-libc std/, per-stmt DWARF v4 -g, 5 targets, LSP workspace+def+rename)\n"
+msg_ver:        .asciz "axiom 6.0.0 (pure x86-64 asm, x86-64/ARM64/WASM struct+enum+match+generics, OS threads/epoll/HTTP, extern C FFI ET_REL, DWARF v4 -g, LSP v5, 5 targets)\n"
 msg_read_err:   .asciz "Error: failed to read input file.\n"
 msg_cycle_err:  .asciz "Error: circular import detected in module dependency graph.\n"
 msg_built1:     .asciz "Built standalone x86-64 ELF64 binary `"
@@ -238,6 +243,12 @@ _start:
     call str_eq
     test rax, rax
     jnz  .do_ast
+
+    mov  rdi, r14
+    lea  rsi, [cmd_build_obj]
+    call str_eq
+    test rax, rax
+    jnz  .do_build_obj
 
     mov  rdi, r14
     lea  rsi, [cmd_fmt]
@@ -1070,6 +1081,49 @@ append_check_json:
     mov  rsi, rax
     call build_ast
     call print_ast_dump
+    xor  rdi, rdi
+    call sys_exit_code
+
+# ------------------------------------------------------------------
+# axiom build-obj <file.ax> [-o out.o]  (ELF64 ET_REL for extern "C" FFI)
+# ------------------------------------------------------------------
+.do_build_obj:
+    cmp  r12, 3
+    jl   .do_usage
+    mov  r14, qword ptr [r13 + 16]
+    lea  r15, [default_obj]
+    mov  rbx, 3
+.bo_args:
+    cmp  rbx, r12
+    jge  .bo_go
+    mov  rdi, qword ptr [r13 + rbx*8]
+    lea  rsi, [flag_out]
+    call str_eq
+    test rax, rax
+    jz   .bo_n
+    inc  rbx
+    cmp  rbx, r12
+    jge  .bo_go
+    mov  r15, qword ptr [r13 + rbx*8]
+.bo_n:
+    inc  rbx
+    jmp  .bo_args
+.bo_go:
+    mov  rdi, r14
+    lea  rsi, [SRC_BUF]
+    mov  rdx, 262144
+    call read_file_all
+    test rax, rax
+    js   .err_read
+    lea  rdi, [SRC_BUF]
+    mov  rsi, rax
+    mov  rdx, r15
+    call compile_ax_to_obj64
+    test rax, rax
+    js   .err_read
+    lea  rdi, [msg_obj_ok]; call print_cstr
+    mov  rdi, r15;          call print_cstr
+    lea  rdi, [msg_obj_sfx]; call print_cstr
     xor  rdi, rdi
     call sys_exit_code
 

@@ -7,8 +7,8 @@ on:
     branches: [ main ]
 
 jobs:
-  build-and-test:
-    name: Pure x86-64 Build, Security Audit, Cross-Targets & 1000-Input Fuzz
+  linux-x64:
+    name: Linux x86-64 (Build, 6 Suites, C FFI, 1000-Fuzz, Benchmarks)
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -16,10 +16,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install verification tools (jq, file, binutils, python3)
+      - name: Install verification tools (jq, file, binutils, gcc, python3)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq binutils file jq python3
+          sudo apt-get install -y -qq binutils file jq gcc python3
 
       - name: Clean build (pure x86-64 Assembly, zero libc)
         run: |
@@ -35,20 +35,8 @@ jobs:
           test ! -d src
           ! git grep -in "antigravity" -- . ':!.github/workflows/ci.yml'
 
-      - name: Run core verification suite (verify_asm.sh)
-        run: bash tests/verify_asm.sh
-
-      - name: Run security audit regression suite (audit_regression.sh)
-        run: bash tests/audit_regression.sh
-
-      - name: Run v3.x production feature suite (v3_regression.sh)
-        run: bash tests/v3_regression.sh
-
-      - name: Run v4.0.0 full-language & hidden_vulns_v4 suite (v4_regression.sh)
-        run: bash tests/v4_regression.sh
-
-      - name: Run v5.0.0 production systems language suite (v5_regression.sh)
-        run: bash tests/v5_regression.sh
+      - name: Run all 6 regression suites (verify_asm, audit, v3, v4, v5, v6)
+        run: make test
 
       - name: Run 1,000-input fuzzer (2,200 compiler invocations)
         run: make fuzz
@@ -63,19 +51,123 @@ jobs:
             ./axiom check "$f" --json | jq -e '.ok == true and .errors == 0' > /dev/null
           done
 
-      - name: Verify standalone PATH=/nonexistent builds (x86-64, ARM64, WASM, Mach-O, PE, -g DWARF v4)
+      - name: Build cross-platform artifacts (PATH=/nonexistent, zero external tools)
         run: |
-          TMP=$(mktemp -d)
-          PATH=/nonexistent ./axiom build examples/machine_demo.ax -o "$TMP/demo_x64" --codeinfo "$TMP/x64.md"
-          PATH=/nonexistent ./axiom build examples/machine_demo.ax -o "$TMP/demo_dbg" -g --codeinfo "$TMP/dbg.md"
-          PATH=/nonexistent ./axiom build examples/machine_demo.ax -o "$TMP/demo_a64" --target arm64 --codeinfo "$TMP/a64.md"
-          PATH=/nonexistent ./axiom build examples/machine_demo.ax -o "$TMP/demo.wasm" --target wasm --codeinfo "$TMP/wasm.md"
-          PATH=/nonexistent ./axiom build examples/machine_demo.ax -o "$TMP/demo.macho" --target macho --codeinfo "$TMP/macho.md"
-          PATH=/nonexistent ./axiom build examples/machine_demo.ax -o "$TMP/demo.exe" --target pe --codeinfo "$TMP/pe.md"
-          "$TMP/demo_x64" | grep -q "Hello directly from pure x86-64 machine code!"
-          readelf --debug-dump=decodedline "$TMP/demo_dbg" | grep -q "source.ax"
-          readelf -h "$TMP/demo_a64" | grep -q "Machine:.*AArch64"
-          head -c 4 "$TMP/demo.wasm" | od -An -tx1 | grep -q "00 61 73 6d"
-          head -c 4 "$TMP/demo.macho" | od -An -tx1 | grep -q "cf fa ed fe"
-          head -c 2 "$TMP/demo.exe" | grep -q "MZ"
-          rm -rf "$TMP"
+          mkdir -p artifacts
+          PATH=/nonexistent ./axiom build examples/machine_demo.ax -o artifacts/demo_x64 --codeinfo artifacts/x64.md
+          PATH=/nonexistent ./axiom build examples/machine_demo.ax -o artifacts/demo_dbg -g --codeinfo artifacts/dbg.md
+          PATH=/nonexistent ./axiom build examples/machine_demo.ax -o artifacts/demo_a64 --target arm64 --codeinfo artifacts/a64.md
+          PATH=/nonexistent ./axiom build examples/machine_demo.ax -o artifacts/demo.wasm --target wasm --codeinfo artifacts/wasm.md
+          PATH=/nonexistent ./axiom build examples/machine_demo.ax -o artifacts/demo.macho --target macho --codeinfo artifacts/macho.md
+          PATH=/nonexistent ./axiom build examples/machine_demo.ax -o artifacts/demo.exe --target pe --codeinfo artifacts/pe.md
+          cat > /tmp/cteq.ax << 'EOF'
+          mod cteq;
+          fn main() -> i64 eff [io.write] {
+            print(const_time_eq("secret_a", "secret_a"));
+            print(const_time_eq("secret_a", "secret_b"));
+            return 0;
+          }
+          EOF
+          PATH=/nonexistent ./axiom build /tmp/cteq.ax -o artifacts/cteq_arm64 --target arm64 --codeinfo artifacts/cteq64.md
+          cat > /tmp/v6_a64.ax << 'EOF'
+          mod v6_a64;
+          struct Pair { a: i64, b: i64 }
+          enum Kind { Alpha(i64), Beta(i64) }
+          fn add_t<T>(x: T, y: T) -> T eff [pure] { return x + y; }
+          fn main() -> i64 eff [io.write] {
+            let p = Pair { a: 12, b: 30 };
+            print(p.a);
+            print(p.b);
+            let r = Ok(77);
+            match r { Ok(v) => print(v), Err(e) => print(e), }
+            let k = Kind::Beta(88);
+            match k { Alpha(x) => print(x), Beta(y) => print(y), }
+            print(add_t<i64>(20, 22));
+            return 0;
+          }
+          EOF
+          PATH=/nonexistent ./axiom build /tmp/v6_a64.ax -o artifacts/v6_lang_arm64 --target arm64 --codeinfo artifacts/v6a64.md
+          artifacts/demo_x64 | grep -q "Hello directly from pure x86-64 machine code!"
+          readelf --debug-dump=decodedline artifacts/demo_dbg | grep -q "source.ax"
+          readelf -h artifacts/demo_a64 | grep -q "Machine:.*AArch64"
+          head -c 4 artifacts/demo.wasm | od -An -tx1 | grep -q "00 61 73 6d"
+          head -c 4 artifacts/demo.macho | od -An -tx1 | grep -q "cf fa ed fe"
+          head -c 2 artifacts/demo.exe | grep -q "MZ"
+
+      - name: Upload cross-platform artifacts for native runners
+        uses: actions/upload-artifact@v4
+        with:
+          name: axiom-cross-targets
+          path: artifacts/
+
+  linux-arm64-native:
+    name: Native Linux ARM64 Execution (zero QEMU!)
+    needs: linux-x64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+
+    steps:
+      - name: Verify native AArch64 hardware
+        run: uname -a && test "$(uname -m)" = "aarch64"
+
+      - name: Download cross-compiled ARM64 ELF64 binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: axiom-cross-targets
+          path: artifacts/
+
+      - name: Execute emitted ARM64 ELF64 binaries NATIVELY (zero QEMU!)
+        run: |
+          chmod +x artifacts/demo_a64 artifacts/cteq_arm64 artifacts/v6_lang_arm64
+          OUT1=$(./artifacts/demo_a64)
+          echo "demo_a64 output: $OUT1"
+          echo "$OUT1" | grep -q "Hello directly from pure"
+          OUT2=$(./artifacts/cteq_arm64)
+          echo "cteq_arm64 output: $OUT2"
+          test "$OUT2" = $'1\n0'
+          OUT3=$(./artifacts/v6_lang_arm64)
+          echo "v6_lang_arm64 output: $OUT3"
+          test "$OUT3" = $'12\n30\n77\n88\n42'
+          echo "Native ARM64 silicon execution completed with zero QEMU!"
+
+  macos-native:
+    name: Native macOS Mach-O Verification
+    needs: linux-x64
+    runs-on: macos-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Download emitted Mach-O 64 binary
+        uses: actions/download-artifact@v4
+        with:
+          name: axiom-cross-targets
+          path: artifacts/
+
+      - name: Verify Mach-O 64 headers natively with otool & file
+        run: |
+          uname -a
+          file artifacts/demo.macho
+          otool -hv -l artifacts/demo.macho
+          otool -hv artifacts/demo.macho | grep -q "MH_MAGIC_64"
+          otool -l artifacts/demo.macho | grep -q "LC_MAIN"
+
+  windows-native:
+    name: Native Windows PE32+ Execution
+    needs: linux-x64
+    runs-on: windows-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Download emitted PE32+ executable
+        uses: actions/download-artifact@v4
+        with:
+          name: axiom-cross-targets
+          path: artifacts/
+
+      - name: Execute emitted PE32+ demo.exe NATIVELY on Windows
+        shell: pwsh
+        run: |
+          Get-Item artifacts/demo.exe | Format-List Name, Length
+          & .\artifacts\demo.exe
+          if ($LASTEXITCODE -ne 0) { throw "demo.exe exited with $LASTEXITCODE" }
+          Write-Host "Native Windows PE32+ execution succeeded (exit 0)!"

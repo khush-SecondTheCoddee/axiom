@@ -52,6 +52,9 @@ RT_OFF_FWRITE:  .skip 8
 RT_OFF_FREAD:   .skip 8
 RT_OFF_HMAC:    .skip 8
 RT_OFF_VECSUM:  .skip 8
+RT_OFF_THREADS: .skip 8
+RT_OFF_EPOLL:   .skip 8
+RT_OFF_HTTP:    .skip 8
 
 # Exported LINE_MAP for asm/debug_elf.s (-g DWARF v4 .debug_line)
 .global V5_LINE_COUNT, V5_LINE_MAP
@@ -148,6 +151,9 @@ v5k_vec_sum:    .asciz "vec_sum"
 v5k_map_new:    .asciz "map_new"
 v5k_map_set:    .asciz "map_set"
 v5k_map_get:    .asciz "map_get"
+v5k_threads:    .asciz "thread_parallel_sum"
+v5k_epoll:      .asciz "epoll_async_echo"
+v5k_http:       .asciz "http_loopback_status"
 v5k_ok:         .asciz "Ok"
 v5k_err:        .asciz "Err"
 v5k_some:       .asciz "Some"
@@ -210,6 +216,9 @@ v5_trig_ok:     .asciz "Ok("
 v5_trig_some:   .asciz "Some("
 v5_trig_gen:    .asciz "<T>"
 v5_trig_if:     .asciz "if "
+v5_trig_th:     .asciz "thread_parallel_sum("
+v5_trig_ep:     .asciz "epoll_async_echo("
+v5_trig_ht:     .asciz "http_loopback_status("
 
 .text
 
@@ -248,6 +257,9 @@ src_needs_v5:
     TRG v5_trig_some
     TRG v5_trig_gen
     TRG v5_trig_if
+    TRG v5_trig_th
+    TRG v5_trig_ep
+    TRG v5_trig_ht
     xor  rax, rax
     pop  rbx
     ret
@@ -478,7 +490,10 @@ RT_GET v5_need_jint,   RT_OFF_JSONINT, rt_v5_json_int_start,  rt_v5_json_int_end
 RT_GET v5_need_sieve,  RT_OFF_SIEVE,  rt_v5_sieve_start,      rt_v5_sieve_end
 RT_GET v5_need_matmul, RT_OFF_MATMUL, rt_v5_matmul_start,     rt_v5_matmul_end
 RT_GET v5_need_fwrite, RT_OFF_FWRITE, rt_v5_fwrite_start,     rt_v5_fwrite_end
-RT_GET v5_need_fread,  RT_OFF_FREAD,  rt_v5_fread_start,      rt_v5_fread_end
+RT_GET v5_need_fread,   RT_OFF_FREAD,   rt_v5_fread_start,      rt_v5_fread_end
+RT_GET v5_need_threads, RT_OFF_THREADS, rt_v6_threads_start,    rt_v6_threads_end
+RT_GET v5_need_epoll,   RT_OFF_EPOLL,   rt_v6_epoll_start,      rt_v6_epoll_end
+RT_GET v5_need_http,    RT_OFF_HTTP,    rt_v6_http_start,       rt_v6_http_end
 
 # ------------------------------------------------------------------
 # Token helpers
@@ -1638,12 +1653,36 @@ v5_expr_prim:
 .vp_bi_mg:
     # map_get(m, k): slot = (k * 31) & 255; rax = [m+slot*16+8]
     lea rdi, [V5_TMP1]; lea rsi, [v5k_map_get]; call str_eq
-    test rax, rax; jz .vp_chk_en
+    test rax, rax; jz .vp_bi_th
     call v5_emit_args
     mov dil, 0x48; call v5_eb; mov dil, 0x6b; call v5_eb; mov dil, 0xc6; call v5_eb; mov dil, 31; call v5_eb
     mov dil, 0x25; call v5_eb; mov edi, 255; call v5_e4
     mov dil, 0x48; call v5_eb; mov dil, 0xc1; call v5_eb; mov dil, 0xe0; call v5_eb; mov dil, 4; call v5_eb
     mov dil, 0x48; call v5_eb; mov dil, 0x8b; call v5_eb; mov dil, 0x44; call v5_eb; mov dil, 0x07; call v5_eb; mov dil, 8; call v5_eb
+    jmp .vp_ret
+
+.vp_bi_th:
+    lea rdi, [V5_TMP1]; lea rsi, [v5k_threads]; call str_eq
+    test rax, rax; jz .vp_bi_ep
+    call v5_need_threads; mov r12, rax
+    call v5_emit_args
+    mov rdi, r12; call v5_emit_call_off
+    jmp .vp_ret
+
+.vp_bi_ep:
+    lea rdi, [V5_TMP1]; lea rsi, [v5k_epoll]; call str_eq
+    test rax, rax; jz .vp_bi_ht
+    call v5_need_epoll; mov r12, rax
+    call v5_emit_args
+    mov rdi, r12; call v5_emit_call_off
+    jmp .vp_ret
+
+.vp_bi_ht:
+    lea rdi, [V5_TMP1]; lea rsi, [v5k_http]; call str_eq
+    test rax, rax; jz .vp_chk_en
+    call v5_need_http; mov r12, rax
+    call v5_emit_args
+    mov rdi, r12; call v5_emit_call_off
     jmp .vp_ret
 
 .vp_chk_en:
@@ -2396,6 +2435,9 @@ compile_ax_v5_elf64:
     mov  qword ptr [RT_OFF_FREAD], 0
     mov  qword ptr [RT_OFF_HMAC], 0
     mov  qword ptr [RT_OFF_VECSUM], 0
+    mov  qword ptr [RT_OFF_THREADS], 0
+    mov  qword ptr [RT_OFF_EPOLL], 0
+    mov  qword ptr [RT_OFF_HTTP], 0
 
     # Zero ELF64 header
     lea rdi, [V5_BIN]; mov rsi, V5_HDR_SZ; call mem_zero

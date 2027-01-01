@@ -1,0 +1,18 @@
+mod std_tls;
+
+/// Computes HMAC-SHA256 TLS 1.3 key-schedule derivation step (zero libc).
+/// For full X.509 certificate verification & AES-GCM/ChaCha20 record framing,
+/// link OpenSSL/rustls through Axiom's `extern "C"` FFI (`axiom build-obj`).
+pub fn derive_key_hmac(secret: Secret<Str>, label: Str) -> i64
+  eff [io.write, crypto]
+{
+  return hmac_sha256_hex(secret, label);
+}
+
+/// Runs a real loopback TCP HTTP/1.1 GET /health -> 200 OK roundtrip (raw Linux syscalls).
+pub fn loopback_http_status() -> i64
+  eff [net]
+  cap [Net]
+{
+  return http_loopback_status();
+}

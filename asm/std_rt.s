@@ -859,3 +859,288 @@ rt_v5_hmac_start:
     leave
     ret
 rt_v5_hmac_end:
+
+# ==================================================================
+# 15. rt_v6_thread_parallel_sum(rdi = n_threads, rsi = limit) -> rax = sum(1..limit)
+#     Real Linux OS threads via clone(56, CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD)
+#     + mmap stacks + atomic `lock xadd` + futex(202) wait/wake!
+# ==================================================================
+.global rt_v6_threads_start, rt_v6_threads_end
+rt_v6_threads_start:
+    push rbp
+    mov  rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov  r12, rdi                   # n_threads (clamped 1..8)
+    cmp  r12, 1; jge .th_n1; mov r12, 1
+.th_n1:
+    cmp  r12, 8; jle .th_n8; mov r12, 8
+.th_n8:
+    mov  r13, rsi                   # limit
+    # Shared state page via mmap(4096):
+    #   [r14+0]:  total_sum (u64, updated via lock xadd)
+    #   [r14+8]:  remaining (u32, futex word!)
+    #   [r14+16]: limit (u64)
+    #   [r14+24]: n_threads (u64)
+    xor  edi, edi; mov esi, 4096; mov edx, 3; mov r10d, 0x22; mov r8, -1; xor r9d, r9d
+    mov  eax, 9; syscall
+    test rax, rax; js .th_fail
+    mov  r14, rax
+    mov  qword ptr [r14 + 0], 0
+    mov  dword ptr [r14 + 8], r12d
+    mov  qword ptr [r14 + 16], r13
+    mov  qword ptr [r14 + 24], r12
+
+    # Allocate 16 KiB stack per thread (contiguous mmap: r12 * 16384)
+    mov  rsi, r12; shl rsi, 14
+    xor  edi, edi; mov edx, 3; mov r10d, 0x22; mov r8, -1; xor r9d, r9d
+    mov  eax, 9; syscall
+    test rax, rax; js .th_fail
+    mov  r15, rax                   # stacks base
+
+    xor  rbx, rbx                   # thread id = 0..n_threads-1
+.th_spawn:
+    cmp  rbx, r12; jge .th_wait
+    # Compute child stack top (16-byte aligned) and store (shared_ptr, tid) on child stack!
+    mov  rsi, rbx; inc rsi; shl rsi, 14; add rsi, r15
+    sub  rsi, 32
+    mov  qword ptr [rsi + 0], r14   # shared state
+    mov  qword ptr [rsi + 8], rbx   # tid
+    # clone(flags=0x00010f00, child_stack=rsi)
+    mov  edi, 0x00010f00            # CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD
+    mov  eax, 56                    # sys_clone
+    syscall
+    test rax, rax
+    jz   .th_child
+    inc  rbx
+    jmp  .th_spawn
+
+.th_child:
+    # Child thread: read (shared_ptr, tid) from rsp
+    mov  r14, qword ptr [rsp + 0]
+    mov  rbx, qword ptr [rsp + 8]
+    mov  r13, qword ptr [r14 + 16]  # limit
+    mov  r12, qword ptr [r14 + 24]  # n_threads
+    # Compute slice [start..end] for tid rbx
+    # chunk = (limit + n_threads - 1) / n_threads
+    lea  rax, [r13 + r12 - 1]
+    xor  edx, edx; div r12
+    mov  r8, rax                    # chunk
+    imul r9, rbx, 1
+    imul r9, r8
+    inc  r9                         # start = tid*chunk + 1
+    lea  r10, [r9 + r8 - 1]         # end = start + chunk - 1
+    cmp  r10, r13; jle .tc_go; mov r10, r13
+.tc_go:
+    xor  eax, eax                   # local partial sum
+.tc_lp:
+    cmp  r9, r10; jg .tc_done
+    add  rax, r9
+    inc  r9
+    jmp  .tc_lp
+.tc_done:
+    # Atomically add local partial sum into shared total_sum
+    lock xadd qword ptr [r14 + 0], rax
+    # Atomically decrement remaining; if hits 0, futex wake parent!
+    mov  eax, -1
+    lock xadd dword ptr [r14 + 8], eax
+    cmp  eax, 1
+    jne  .tc_exit
+    lea  rdi, [r14 + 8]
+    mov  esi, 1                     # FUTEX_WAKE
+    mov  edx, 1
+    xor  r10d, r10d; xor r8d, r8d; xor r9d, r9d
+    mov  eax, 202                   # sys_futex
+    syscall
+.tc_exit:
+    xor  edi, edi
+    mov  eax, 60                    # sys_exit (thread only!)
+    syscall
+
+.th_wait:
+    # Parent waits until remaining == 0 using futex(FUTEX_WAIT)
+    mov  edx, dword ptr [r14 + 8]
+    test edx, edx
+    jz   .th_fin
+    lea  rdi, [r14 + 8]
+    xor  esi, esi                   # FUTEX_WAIT
+    xor  r10d, r10d; xor r8d, r8d; xor r9d, r9d
+    mov  eax, 202
+    syscall
+    jmp  .th_wait
+.th_fin:
+    mov  rax, qword ptr [r14 + 0]
+    push rax
+    mov  rdi, r15; mov rsi, r12; shl rsi, 14; mov eax, 11; syscall # munmap stacks
+    mov  rdi, r14; mov esi, 4096; mov eax, 11; syscall             # munmap shared
+    pop  rax
+    pop  r15; pop r14; pop r13; pop r12; pop rbx
+    leave; ret
+.th_fail:
+    xor  eax, eax
+    pop  r15; pop r14; pop r13; pop r12; pop rbx
+    leave; ret
+rt_v6_threads_end:
+
+# ==================================================================
+# 16. rt_v6_epoll_echo(rdi = i64 val) -> rax = val received via epoll
+#     Real Linux pipe2(293) + epoll_create1(291) + epoll_ctl(233) + epoll_wait(232)
+# ==================================================================
+.global rt_v6_epoll_start, rt_v6_epoll_end
+rt_v6_epoll_start:
+    push rbp
+    mov  rbp, rsp
+    sub  rsp, 64                    # fds[8], ev[12], outev[16], val[8]
+    mov  qword ptr [rbp - 8], rdi   # val
+    # pipe2(fds, O_NONBLOCK=0x800)
+    lea  rdi, [rbp - 16]
+    mov  esi, 0x800
+    mov  eax, 293                   # sys_pipe2
+    syscall
+    test rax, rax; js .ep_fail
+    # epoll_create1(0)
+    xor  edi, edi
+    mov  eax, 291                   # sys_epoll_create1
+    syscall
+    test rax, rax; js .ep_fail
+    mov  qword ptr [rbp - 24], rax  # epfd
+    # Register read fd with EPOLLIN (1)
+    mov  dword ptr [rbp - 40], 1    # events = EPOLLIN
+    mov  eax, dword ptr [rbp - 16]
+    mov  qword ptr [rbp - 36], rax  # data.fd = rfd
+    mov  rdi, qword ptr [rbp - 24]
+    mov  esi, 1                     # EPOLL_CTL_ADD
+    mov  edx, dword ptr [rbp - 16]
+    lea  r10, [rbp - 40]
+    mov  eax, 233                   # sys_epoll_ctl
+    syscall
+    # Write 8-byte val to write fd
+    mov  edi, dword ptr [rbp - 12]
+    lea  rsi, [rbp - 8]
+    mov  edx, 8
+    mov  eax, 1                     # sys_write
+    syscall
+    # epoll_wait(epfd, outev, 1, 1000)
+    mov  rdi, qword ptr [rbp - 24]
+    lea  rsi, [rbp - 56]
+    mov  edx, 1
+    mov  r10d, 1000
+    mov  eax, 232                   # sys_epoll_wait
+    syscall
+    cmp  rax, 1; jne .ep_fail
+    # Read 8 bytes back from read fd
+    mov  qword ptr [rbp - 64], 0
+    mov  edi, dword ptr [rbp - 16]
+    lea  rsi, [rbp - 64]
+    mov  edx, 8
+    xor  eax, eax                   # sys_read
+    syscall
+    # Close fds
+    mov  edi, dword ptr [rbp - 16]; mov eax, 3; syscall
+    mov  edi, dword ptr [rbp - 12]; mov eax, 3; syscall
+    mov  rdi, qword ptr [rbp - 24]; mov eax, 3; syscall
+    mov  rax, qword ptr [rbp - 64]
+    leave; ret
+.ep_fail:
+    xor  eax, eax
+    leave; ret
+rt_v6_epoll_end:
+
+# ==================================================================
+# 17. rt_v6_http_loopback() -> rax = HTTP status code (200)
+#     Real zero-libc Linux TCP socket(41)/bind(49)/getsockname(51)/
+#     listen(50)/fork(57)/connect(42)/accept(43)/read/write/wait4(61)!
+# ==================================================================
+.global rt_v6_http_start, rt_v6_http_end
+rt_v6_http_start:
+    push rbp
+    mov  rbp, rsp
+    push rbx
+    push r12
+    sub  rsp, 320
+    # [rbp-32]: sockaddr_in (16B): family=2, port(BE), 127.0.0.1 (0x0100007f)
+    mov  qword ptr [rbp - 32], 0
+    mov  qword ptr [rbp - 24], 0
+    mov  word  ptr [rbp - 32], 2            # AF_INET
+    mov  dword ptr [rbp - 28], 0x0100007f   # 127.0.0.1 (network order)
+
+    # Server socket(AF_INET=2, SOCK_STREAM=1, 0)
+    mov  edi, 2; mov esi, 1; xor edx, edx; mov eax, 41; syscall
+    test rax, rax; js .ht_fail
+    mov  r12, rax                           # srv_fd
+
+    # bind(srv_fd, &addr, 16) with port=0 (ephemeral free port!)
+    mov  rdi, r12; lea rsi, [rbp - 32]; mov edx, 16; mov eax, 49; syscall
+    test rax, rax; js .ht_close
+
+    # getsockname(srv_fd, &addr, &len) to discover assigned port
+    mov  dword ptr [rbp - 40], 16
+    mov  rdi, r12; lea rsi, [rbp - 32]; lea rdx, [rbp - 40]; mov eax, 51; syscall
+    test rax, rax; js .ht_close
+
+    # listen(srv_fd, 4)
+    mov  rdi, r12; mov esi, 4; mov eax, 50; syscall
+    test rax, rax; js .ht_close
+
+    # fork() -> child acts as HTTP/1.1 client, parent accepts & serves 200 OK
+    mov  eax, 57; syscall
+    test rax, rax; js .ht_close
+    jz   .ht_client
+    mov  rbx, rax                           # child pid
+
+    # Parent: accept(srv_fd, NULL, NULL)
+    mov  rdi, r12; xor esi, esi; xor edx, edx; mov eax, 43; syscall
+    test rax, rax; js .ht_reap
+    push rax                                # cli_fd
+    # Read HTTP request
+    mov  rdi, rax; lea rsi, [rbp - 304]; mov edx, 256; xor eax, eax; syscall
+    # Send HTTP/1.1 200 OK response
+    mov  rdi, qword ptr [rsp]
+    lea  rsi, [rip + .ht_resp]
+    mov  rdx, 40
+    mov  eax, 1; syscall
+    pop  rdi; mov eax, 3; syscall           # close cli_fd
+.ht_reap:
+    mov  rdi, rbx; lea rsi, [rbp - 48]; xor edx, edx; xor r10d, r10d; mov eax, 61; syscall
+    mov  rdi, r12; mov eax, 3; syscall      # close srv_fd
+    # Extract child exit code ((status >> 8) & 0xff)
+    mov  eax, dword ptr [rbp - 48]
+    shr  eax, 8
+    and  eax, 0xff
+    add  rsp, 320; pop r12; pop rbx; leave; ret
+
+.ht_client:
+    # Close server fd in child
+    mov  rdi, r12; mov eax, 3; syscall
+    # Client socket
+    mov  edi, 2; mov esi, 1; xor edx, edx; mov eax, 41; syscall
+    test rax, rax; js .ht_cexit0
+    mov  r12, rax
+    # connect(cfd, &addr, 16)
+    mov  rdi, r12; lea rsi, [rbp - 32]; mov edx, 16; mov eax, 42; syscall
+    test rax, rax; js .ht_cexit0
+    # Write HTTP/1.1 GET request
+    mov  rdi, r12; lea rsi, [rip + .ht_req]; mov rdx, 41; mov eax, 1; syscall
+    # Read HTTP/1.1 response
+    mov  rdi, r12; lea rsi, [rbp - 304]; mov edx, 256; xor eax, eax; syscall
+    mov  rdi, r12; mov eax, 3; syscall
+    # Parse 3-digit status code after "HTTP/1.1 " (bytes 9, 10, 11)
+    movzx eax, byte ptr [rbp - 304 + 9];  sub eax, '0'; imul eax, eax, 100
+    movzx ecx, byte ptr [rbp - 304 + 10]; sub ecx, '0'; imul ecx, ecx, 10; add eax, ecx
+    movzx ecx, byte ptr [rbp - 304 + 11]; sub ecx, '0'; add eax, ecx
+    mov  edi, eax; mov eax, 60; syscall
+.ht_cexit0:
+    xor  edi, edi; mov eax, 60; syscall
+.ht_close:
+    mov  rdi, r12; mov eax, 3; syscall
+.ht_fail:
+    xor  eax, eax
+    add  rsp, 320; pop r12; pop rbx; leave; ret
+.ht_req:
+    .ascii "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+.ht_resp:
+    .ascii "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+rt_v6_http_end:
