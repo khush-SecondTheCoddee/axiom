@@ -1,0 +1,48 @@
+mod std_ui_x11;
+
+/// X11 fallback / Termux-X11 Unix-domain socket backend (/tmp/.X11-unix/X0).
+/// Pure wire framing without libX11 or libc.
+pub const X11_BYTE_ORDER_LE: i64 = 108;
+pub const X11_PROTO_MAJOR: i64 = 11;
+pub const X11_OP_CREATE_WINDOW: i64 = 1;
+pub const X11_OP_MAP_WINDOW: i64 = 8;
+pub const X11_OP_CREATE_GC: i64 = 55;
+pub const X11_OP_PUT_IMAGE: i64 = 72;
+pub const X11_FMT_ZPIXMAP: i64 = 2;
+
+/// X11 Event opcodes (masked with 0x7f).
+pub const X11_EV_KEY_PRESS: i64 = 2;
+pub const X11_EV_BUTTON_PRESS: i64 = 4;
+pub const X11_EV_MOTION_NOTIFY: i64 = 6;
+pub const X11_EV_EXPOSE: i64 = 12;
+
+pub struct X11Conn {
+  fd: i64,
+  root_wid: i64,
+  wid: i64,
+  gid: i64,
+  width: i64,
+  height: i64,
+}
+
+/// Computes X11 request length in 4-byte units for PutImage(width, height).
+pub fn x11_put_image_quads(width: i64, height: i64) -> i64
+  eff [pure]
+{
+  let pixel_bytes = width * height * 4;
+  return 6 + (pixel_bytes / 4);
+}
+
+/// Masks X11 event type byte (removes SendEvent MSB 0x80).
+pub fn x11_decode_event_type(raw: i64) -> i64
+  eff [pure]
+{
+  return raw % 128;
+}
+
+/// Verifies exact X11 LE handshake + PutImage + MapWindow wire layouts.
+pub fn x11_verify_wire() -> i64
+  eff [pure]
+{
+  return ui_x11_wire_test();
+}

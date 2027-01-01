@@ -38,3 +38,11 @@ Honest status tracking across all systems-language layers:
 - [x] Deterministic formatter (`axiom fmt`), typed AST (`axiom ast`), `axiom run`, `axiom test`, `axiom init` (`axiom.toml` + FNV-1a `axiom.lock`)
 - [x] LSP v5.0.0 (`axiom lsp`): diagnostics, hover, completion, workspace-indexed cross-module `definition`, `rename` (`WorkspaceEdit`)
 - [x] Sustained compute benchmarks (`benchmarks/v5_bench.py`: MatMul 64×64, Prime Sieve 100k, SHA-256, JSON parse 10k, cold-start)
+
+## Pillar 5 — Universal Zero-Libc GUI, `AXUI v1` & `extern "C"` Bridges (`v8.0.0`)
+- [x] Raw Linux GUI/IPC syscalls (`memfd_create=319`, `ftruncate=77`, `sendmsg=46`/`recvmsg=47` with verified `SCM_RIGHTS` fd passing, `clock_gettime=228`) (`asm/std_rt.s`, `asm/ui_rt.s`)
+- [x] Pure zero-libc wire backends: Wayland (`std/ui_wayland.ax`), X11 / Termux-X11 fallback (`std/ui_x11.ax`), and custom `AXUI v1` binary IPC protocol (`std/ui_axui.ax`, verified 5/5 over `AF_UNIX` `socketpair`)
+- [x] Stable `extern "C"` surface bridge ABI (`ffi/ui_bridge.h`, `std/ui_ffi.ax`, 5th/6th arg `r8`/`r9` in `asm/codegen_ffi.s`) + reference stubs (`ui_stub_linux_sdl.c`, `ui_stub_win32.c`, `ui_stub_macos_cocoa.m`, `ui_stub_android_jni.c`)
+- [x] Immediate/retained `ARGB8888` `mmap` `Canvas` + clip bounds + source-over alpha + 8×16 bitmap font (`std/ui_draw.ax`), dirty-rect `SceneNode` tree (`std/ui_scene.ax`), unified `std/ui.ax` (10 widgets, dark/light `Theme`, flex layout), and flagship `examples/axfm_gui.ax`
+- [x] `tests/v8_regression.sh` (8/8 checks incl. `UI_FFI_OK`, 120-rule security gate, strict `R E` W^X)
+

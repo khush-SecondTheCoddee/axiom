@@ -1,0 +1,19 @@
+mod std_ui_ffi;
+
+/// Stable extern "C" native OS / GPU / toolkit bridge matching ffi/ui_bridge.h.
+/// Link with:
+///   ./axiom build-obj app.ax -o app.o
+///   cc app.o ffi/ui_stub_linux_sdl.c -o app   (or win32 / cocoa / android_jni)
+extern "C" fn ax_surface_open(title_ptr: i64, width: i64, height: i64) -> i64;
+extern "C" fn ax_surface_poll(handle: i64, out_event_ptr: i64) -> i64;
+extern "C" fn ax_surface_present(handle: i64, argb_ptr: i64, width: i64, height: i64, stride: i64) -> i64;
+extern "C" fn ax_surface_close(handle: i64) -> i64;
+
+pub const AX_EV_NONE: i64 = 0;
+pub const AX_EV_POINTER_MOVE: i64 = 1;
+pub const AX_EV_POINTER_BTN: i64 = 2;
+pub const AX_EV_POINTER_SCROLL: i64 = 3;
+pub const AX_EV_KEY_DOWN: i64 = 4;
+pub const AX_EV_KEY_UP: i64 = 5;
+pub const AX_EV_RESIZE: i64 = 6;
+pub const AX_EV_CLOSE: i64 = 7;

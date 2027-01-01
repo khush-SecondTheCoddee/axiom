@@ -1,8 +1,20 @@
-# Axiom (`.ax`) v7.0.0 — Pure Assembly Production Systems Language
+# Axiom (`.ax`) v8.0.0 — Pure Assembly Production Systems & GUI Language
 
 **Zero Rust. Zero C. Zero Python. Zero Node. Zero libc. Zero external runtime.**
 
-Axiom is an AI-native, capability-secure, low-level programming language whose **entire compiler (`asm/*.s` for x86-64 + `asm_arm64/axiom_arm64.s` native AArch64 host compiler), multi-file module resolver, UTF-8/raw-string lexer, typed AST (`axiom ast`), formatter (`axiom fmt`), stdio LSP v5.0.0 (`axiom lsp`), one-step runner (`axiom run`), test runner (`axiom test`), project scaffolder (`axiom init`), semantic/ownership/cross-function borrow/call-graph analyzer, 120-rule security checker (`AX001`–`AX120`), plain-English `CODEINFO.md` translator, per-statement DWARF v4 `-g` appender, zero-libc `std_rt.s` + `tls13_rt.s` runtimes (FIPS 197 AES-128, NIST SP 800-38D AES-128-GCM, RFC 8446 TLS 1.3 record framing + HKDF-Expand-Label, ASN.1 DER X.509 v3 parser, SHA-256, HMAC-SHA256, `getrandom` CSPRNG, UTF-8, JSON, `mmap` arena/`Vec`/`Map`, raw Linux file I/O, OS threads via `clone`+`futex`, `epoll` async I/O, TCP loopback HTTP/1.1, Sieve, MatMul), dynamic trait vtables & environment-capturing closures, ELF64 `ET_REL` C FFI emitter (`axiom build-obj`), and direct x86-64 ELF64, ARM64 ELF64, WASI WebAssembly, Mach-O 64 (`LC_MAIN`), and PE32+ emitters** are written in **pure Assembly**.
+Axiom is an AI-native, capability-secure, low-level programming language written in **pure Assembly** (`asm/*.s` for x86-64 + `asm_arm64/axiom_arm64.s` native AArch64 host compiler) with **zero-libc Linux GUI protocols (Wayland + X11 fallback + `AXUI v1` remote/IPC protocol)**, **`extern "C"` platform bridges** (`ffi/ui_bridge.h` + SDL2/Win32/Cocoa/Android JNI reference stubs), dual-mode immediate/retained **Canvas + Scene** rendering, dynamic trait vtables & environment-capturing closures, **AES-128-GCM / TLS 1.3 record framing / ASN.1 DER X.509 v3**, OS threads (`clone`+`futex`), `epoll`, TCP loopback HTTP/1.1, DWARF v4 `-g`, LSP v5, 120 static security rules (`AX001`–`AX120`), plain-English `CODEINFO.md`, and 5 emission targets.
+
+---
+
+## What's New in v8.0.0
+1. **Raw Linux GUI / IPC Syscalls (`asm/std_rt.s`, `asm/ui_rt.s`):** Added `memfd_create(319)`, `ftruncate(77)`, `sendmsg(46)`/`recvmsg(47)` (verified `SCM_RIGHTS` fd passing over `socketpair(AF_UNIX)`), and `clock_gettime(228)` (`CLOCK_MONOTONIC` frame pacing).
+2. **Pure Zero-Libc Display Backends:**
+   - [std/ui_wayland.ax](std/ui_wayland.ax): Wayland LE wire framing (`wl_display::get_registry`, `wl_shm::create_pool`, `xdg_wm_base::pong`, double-buffered `ARGB8888` `memfd` SHM).
+   - [std/ui_x11.ax](std/ui_x11.ax): X11 / Termux-X11 Unix-socket fallback (`handshake`, `CreateWindow`, `MapWindow`, `CreateGC`, `PutImage`).
+   - [std/ui_axui.ax](std/ui_axui.ax): Custom **`AXUI v1`** deterministic binary IPC/remote GUI protocol (`"AXUI"` magic, v1, opcode, flags, payload_len, seq), verified 5/5 opcodes over real `AF_UNIX` `socketpair` with zero packet loss.
+3. **`extern "C"` Native & GPU Platform Bridges:** Stable C ABI header [ffi/ui_bridge.h](ffi/ui_bridge.h), [std/ui_ffi.ax](std/ui_ffi.ax), upgraded 5th/6th arg (`r8`/`r9`) support in [asm/codegen_ffi.s](asm/codegen_ffi.s), and 4 reference stubs ([SDL2](ffi/ui_stub_linux_sdl.c), [Win32](ffi/ui_stub_win32.c), [macOS Cocoa](ffi/ui_stub_macos_cocoa.m), [Android JNI](ffi/ui_stub_android_jni.c)). Verified linking `ET_REL` `.o` via `gcc` (`UI_FFI_OK`).
+4. **Dual-Mode Renderer, Scene & Unified Widgets:** [std/ui_draw.ax](std/ui_draw.ax) (`ARGB8888` `mmap` `Canvas`, clip bounds, source-over alpha, 8×16 bitmap font, non-zero FNV-1a hash), [std/ui_scene.ax](std/ui_scene.ax) (`SceneNode`, `DirtyRect`, z-order, hit-testing), and [std/ui.ax](std/ui.ax) (auto-selecting `Wayland -> X11 -> AXUI -> FFI`, dark/light `Theme`, flex layout, and 10 widgets).
+5. **Flagship Dual-Pane File Manager & v8 Regression Suite:** [examples/axfm_gui.ax](examples/axfm_gui.ax) (sanitized with `sanitize_path`, strict `R E` W^X, `4,137 B` standalone ELF64) + [tests/v8_regression.sh](tests/v8_regression.sh) (8/8 checks; now 8 suites under `make test`).
 
 ---
 
@@ -10,7 +22,7 @@ Axiom is an AI-native, capability-secure, low-level programming language whose *
 1. **Dynamic Trait Dispatch & Environment-Capturing Closures:** `asm/codegen_lang.s` compiles `trait`, `impl Trait for Struct`, `dyn Trait` fat pointers `(data_ptr, vtable_ptr)` with indirect `call [vtable + slot*8]` across function boundaries, and `|x| expr` / `move |p, q| expr` / block-body closures capturing outer locals into heap environment structs (`1,322 B` standalone binary -> `15\n30\n31\n142`).
 2. **Pure x86-64 Assembly AES-128-GCM, TLS 1.3 Record Framing & X.509 DER Parser:** [asm/tls13_rt.s](asm/tls13_rt.s) implements zero-libc PIC **FIPS 197 AES-128**, **GF(2^128) GHASH + NIST SP 800-38D AES-128-GCM** (branchless constant-time 16-byte tag verification; TC2 & TC4 verified against OpenSSL `libcrypto` + 1-bit tamper rejection), **RFC 8446 §7.1 HKDF-Expand-Label + §5.2 `TLSCiphertext` record framing** (incl. AAD downgrade rejection), and an **ASN.1 DER X.509 v3 parser** (verified on a real 390B OpenSSL EC P-256 cert, `CN=axiom.local`, truncated DER rejection). For full OS root-CA PKI chain verification and X25519 network handshakes, link OpenSSL/rustls via `extern "C"` FFI.
 3. **Native AArch64 Host-Side Compiler Binary:** [asm_arm64/axiom_arm64.s](asm_arm64/axiom_arm64.s) is a pure ARM64 Linux Assembly compiler (`SYS_OPENAT=56`, `SYS_READ=63`, `SYS_WRITE=64`, `SYS_EXIT=93`, zero libc) assembled and tested directly on `ubuntu-24.04-arm` in CI (zero QEMU!): `--version`, comment-immune security gate (`check`), and direct static `EM_AARCH64` ELF64 + `CODEINFO.md` emission (`build`).
-4. **v7.0.0 Regression Suite:** [tests/v7_regression.sh](tests/v7_regression.sh) (6/6 checks, now 7 suites total under `make test`).
+4. **v7.0.0 Regression Suite:** [tests/v7_regression.sh](tests/v7_regression.sh) (6/6 checks).
 
 ---
 

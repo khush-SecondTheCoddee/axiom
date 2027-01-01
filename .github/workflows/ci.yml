@@ -8,7 +8,7 @@ on:
 
 jobs:
   linux-x64:
-    name: Linux x86-64 (Build, 7 Suites, C FFI, 1000-Fuzz, Benchmarks)
+    name: Linux x86-64 (Build, 8 Suites, C FFI, 1000-Fuzz, Benchmarks)
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -35,7 +35,7 @@ jobs:
           test ! -d src
           ! git grep -in "antigravity" -- . ':!.github/workflows/ci.yml'
 
-      - name: Run all 7 regression suites (verify_asm, audit, v3, v4, v5, v6, v7)
+      - name: Run all 8 regression suites (verify_asm, audit, v3, v4, v5, v6, v7, v8)
         run: make test
 
       - name: Run 1,000-input fuzzer (2,200 compiler invocations)

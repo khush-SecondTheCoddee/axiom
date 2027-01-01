@@ -1,0 +1,81 @@
+mod std_ui_wayland;
+
+/// Wayland wire protocol constants (pure Unix-domain socket, zero libc).
+/// Connects to $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY (default "wayland-0").
+pub const WL_DISPLAY_ID: i64 = 1;
+pub const WL_OP_SYNC: i64 = 0;
+pub const WL_OP_GET_REGISTRY: i64 = 1;
+pub const WL_SHM_CREATE_POOL: i64 = 0;
+pub const WL_SHM_FORMAT_ARGB8888: i64 = 0;
+pub const XDG_WM_BASE_PING: i64 = 0;
+pub const XDG_WM_BASE_PONG: i64 = 3;
+pub const XDG_SURFACE_ACK_CONFIGURE: i64 = 4;
+pub const XDG_TOPLEVEL_CLOSE: i64 = 1;
+
+pub struct WlGlobals {
+  compositor_id: i64,
+  shm_id: i64,
+  xdg_wm_base_id: i64,
+  seat_id: i64,
+  pointer_id: i64,
+  keyboard_id: i64,
+}
+
+pub struct WlShmBuffer {
+  memfd: i64,
+  pool_id: i64,
+  buf_id: i64,
+  width: i64,
+  height: i64,
+  stride: i64,
+  size: i64,
+}
+
+pub struct WlWireHeader {
+  object_id: i64,
+  opcode: i64,
+  size: i64,
+}
+
+/// Encodes Wayland little-endian header word1 = (size << 16) | opcode.
+pub fn wl_pack_header_word1(opcode: i64, size: i64) -> i64
+  eff [pure]
+{
+  return (size * 65536) + (opcode % 65536);
+}
+
+/// Handles xdg_wm_base::ping -> xdg_wm_base::pong reply header.
+pub fn wl_xdg_pong_word1() -> i64
+  eff [pure]
+{
+  return wl_pack_header_word1(XDG_WM_BASE_PONG, 12);
+}
+
+/// Handles xdg_surface::configure -> xdg_surface::ack_configure reply header.
+pub fn wl_xdg_ack_word1() -> i64
+  eff [pure]
+{
+  return wl_pack_header_word1(XDG_SURFACE_ACK_CONFIGURE, 12);
+}
+
+/// Computes double-buffered ARGB8888 SHM pool size for memfd_create + ftruncate.
+pub fn wl_shm_pool_bytes(width: i64, height: i64) -> i64
+  eff [pure]
+{
+  let stride = width * 4;
+  return stride * height * 2;
+}
+
+/// Verifies exact Wayland LE wire encoding (get_registry, create_pool, pong) + clock_gettime.
+pub fn wl_verify_wire() -> i64
+  eff [pure]
+{
+  return ui_wayland_wire_test();
+}
+
+/// Verifies memfd_create(319) + ftruncate(77) + mmap + SCM_RIGHTS sendmsg/recvmsg.
+pub fn wl_verify_shm_fd_passing() -> i64
+  eff [pure]
+{
+  return ui_memfd_shm_test();
+}

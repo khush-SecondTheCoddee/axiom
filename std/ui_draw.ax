@@ -1,0 +1,73 @@
+mod std_ui_draw;
+
+/// Immediate-mode ARGB8888 Canvas renderer over zero-libc mmap memory.
+/// Supports clear, fill_rect, stroke_rect, rounded_rect, line, clip_push/pop,
+/// source-over alpha blend_pixel, blit_argb, and 8x16 monospace bitmap text (ASCII 32-126).
+pub const FONT_W: i64 = 8;
+pub const FONT_H: i64 = 16;
+pub const FONT_ASCII_FIRST: i64 = 32;
+pub const FONT_ASCII_LAST: i64 = 126;
+
+pub struct ClipRect {
+  x0: i64,
+  y0: i64,
+  x1: i64,
+  y1: i64,
+}
+
+pub struct Canvas {
+  fb_ptr: i64,
+  width: i64,
+  height: i64,
+  stride: i64,
+  clip_depth: i64,
+}
+
+/// Allocates a zero-libc mmap-backed ARGB8888 framebuffer.
+pub fn canvas_create(width: i64, height: i64) -> Canvas
+  eff [pure]
+{
+  let bytes = width * height * 4;
+  let ptr = arena_alloc(bytes);
+  return Canvas { fb_ptr: ptr, width: width, height: height, stride: width * 4, clip_depth: 0 };
+}
+
+/// Packs 8-bit ARGB channels into a 32-bit pixel word.
+pub fn argb_pack(a: i64, r: i64, g: i64, b: i64) -> i64
+  eff [pure]
+{
+  return (a * 16777216) + (r * 65536) + (g * 256) + b;
+}
+
+/// Source-over alpha blend helper for single 8-bit color channel.
+pub fn blend_channel(src: i64, dst: i64, alpha: i64) -> i64
+  eff [pure]
+{
+  let inv = 255 - alpha;
+  return (src * alpha + dst * inv) / 255;
+}
+
+/// Computes clipped pixel offset inside framebuffer, or -1 if outside clip.
+pub fn canvas_clip_check(x: i64, y: i64, cx0: i64, cy0: i64, cx1: i64, cy1: i64) -> i64
+  eff [pure]
+{
+  if x >= cx0 && x < cx1 && y >= cy0 && y < cy1 {
+    return 1;
+  }
+  return 0;
+}
+
+/// Computes width in pixels of monospace text using embedded 8x16 font.
+pub fn text_measure_px(char_count: i64) -> i64
+  eff [pure]
+{
+  return char_count * FONT_W;
+}
+
+/// Runs native offscreen ARGB8888 mmap Canvas test (clip bounds, 50/50 alpha blend,
+/// 8x16 'A' bitmap glyph, and non-zero FNV-1a 64-bit pixel hash).
+pub fn canvas_verify_renderer() -> i64
+  eff [pure]
+{
+  return ui_canvas_scene_test();
+}

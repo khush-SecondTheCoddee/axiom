@@ -174,7 +174,9 @@ ff_prim:
     cmp rbx, 0; jne .fa1; mov dil, 0x5f; call ff_tb; jmp .ffa_p
 .fa1: cmp rbx, 1; jne .fa2; mov dil, 0x5e; call ff_tb; jmp .ffa_p
 .fa2: cmp rbx, 2; jne .fa3; mov dil, 0x5a; call ff_tb; jmp .ffa_p
-.fa3: mov dil, 0x59; call ff_tb; jmp .ffa_p
+.fa3: cmp rbx, 3; jne .fa4; mov dil, 0x59; call ff_tb; jmp .ffa_p
+.fa4: cmp rbx, 4; jne .fa5; mov dil, 0x41; call ff_tb; mov dil, 0x58; call ff_tb; jmp .ffa_p
+.fa5: mov dil, 0x41; call ff_tb; mov dil, 0x59; call ff_tb; jmp .ffa_p
 .ffp_call:
     # Emit `call rel32` + R_X86_64_PLT32 (type=4, addend=-4) relocation!
     mov dil, 0xe8; call ff_tb

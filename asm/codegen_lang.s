@@ -56,6 +56,7 @@ RT_OFF_THREADS: .skip 8
 RT_OFF_EPOLL:   .skip 8
 RT_OFF_HTTP:    .skip 8
 RT_OFF_TLS13:   .skip 8
+RT_OFF_UI:      .skip 8
 
 # Exported LINE_MAP for asm/debug_elf.s (-g DWARF v4 .debug_line)
 .global V5_LINE_COUNT, V5_LINE_MAP
@@ -183,6 +184,11 @@ v5k_http:       .asciz "http_loopback_status"
 v5k_gcm_test:   .asciz "aes128_gcm_self_test"
 v5k_tls13_rt:   .asciz "tls13_record_roundtrip"
 v5k_x509_ver:   .asciz "x509_der_verify"
+v5k_ui_wl:      .asciz "ui_wayland_wire_test"
+v5k_ui_x11:     .asciz "ui_x11_wire_test"
+v5k_ui_axui:    .asciz "ui_axui_loopback_test"
+v5k_ui_cv:      .asciz "ui_canvas_scene_test"
+v5k_ui_shm:     .asciz "ui_memfd_shm_test"
 v5k_ok:         .asciz "Ok"
 v5k_err:        .asciz "Err"
 v5k_some:       .asciz "Some"
@@ -255,6 +261,11 @@ v5_trig_ht:     .asciz "http_loopback_status("
 v5_trig_gcm:    .asciz "aes128_gcm_self_test("
 v5_trig_t13:    .asciz "tls13_record_roundtrip("
 v5_trig_x509:   .asciz "x509_der_verify("
+v5_trig_ui_wl:  .asciz "ui_wayland_wire_test("
+v5_trig_ui_x11: .asciz "ui_x11_wire_test("
+v5_trig_ui_ax:  .asciz "ui_axui_loopback_test("
+v5_trig_ui_cv:  .asciz "ui_canvas_scene_test("
+v5_trig_ui_shm: .asciz "ui_memfd_shm_test("
 
 .text
 
@@ -302,6 +313,11 @@ src_needs_v5:
     TRG v5_trig_gcm
     TRG v5_trig_t13
     TRG v5_trig_x509
+    TRG v5_trig_ui_wl
+    TRG v5_trig_ui_x11
+    TRG v5_trig_ui_ax
+    TRG v5_trig_ui_cv
+    TRG v5_trig_ui_shm
     xor  rax, rax
     pop  rbx
     ret
@@ -537,6 +553,7 @@ RT_GET v5_need_threads, RT_OFF_THREADS, rt_v6_threads_start,    rt_v6_threads_en
 RT_GET v5_need_epoll,   RT_OFF_EPOLL,   rt_v6_epoll_start,      rt_v6_epoll_end
 RT_GET v5_need_http,    RT_OFF_HTTP,    rt_v6_http_start,       rt_v6_http_end
 RT_GET v5_need_tls13,   RT_OFF_TLS13,   rt_v7_tls13_start,      rt_v7_tls13_end
+RT_GET v5_need_ui,      RT_OFF_UI,      rt_v8_ui_start,         rt_v8_ui_end
 
 # ------------------------------------------------------------------
 # Token helpers
@@ -2185,13 +2202,48 @@ v5_expr_prim:
 
 .vp_bi_x509:
     lea rdi, [V5_TMP1]; lea rsi, [v5k_x509_ver]; call str_eq
-    test rax, rax; jz .vp_chk_en
+    test rax, rax; jz .vp_bi_ui_wl
     call v5_need_tls13; mov r12, rax
     call v5_emit_args
     # mov edi, 2 (bf 02 00 00 00)
     mov dil, 0xbf; call v5_eb; mov edi, 2; call v5_e4
     mov rdi, r12; call v5_emit_call_off
     jmp .vp_ret
+
+.vp_bi_ui_wl:
+    lea rdi, [V5_TMP1]; lea rsi, [v5k_ui_wl]; call str_eq
+    test rax, rax; jz .vp_bi_ui_x11
+    call v5_need_ui; mov r12, rax; call v5_emit_args
+    mov dil, 0x31; call v5_eb; mov dil, 0xff; call v5_eb
+    mov rdi, r12; call v5_emit_call_off; jmp .vp_ret
+
+.vp_bi_ui_x11:
+    lea rdi, [V5_TMP1]; lea rsi, [v5k_ui_x11]; call str_eq
+    test rax, rax; jz .vp_bi_ui_ax
+    call v5_need_ui; mov r12, rax; call v5_emit_args
+    mov dil, 0xbf; call v5_eb; mov edi, 1; call v5_e4
+    mov rdi, r12; call v5_emit_call_off; jmp .vp_ret
+
+.vp_bi_ui_ax:
+    lea rdi, [V5_TMP1]; lea rsi, [v5k_ui_axui]; call str_eq
+    test rax, rax; jz .vp_bi_ui_cv
+    call v5_need_ui; mov r12, rax; call v5_emit_args
+    mov dil, 0xbf; call v5_eb; mov edi, 2; call v5_e4
+    mov rdi, r12; call v5_emit_call_off; jmp .vp_ret
+
+.vp_bi_ui_cv:
+    lea rdi, [V5_TMP1]; lea rsi, [v5k_ui_cv]; call str_eq
+    test rax, rax; jz .vp_bi_ui_shm
+    call v5_need_ui; mov r12, rax; call v5_emit_args
+    mov dil, 0xbf; call v5_eb; mov edi, 3; call v5_e4
+    mov rdi, r12; call v5_emit_call_off; jmp .vp_ret
+
+.vp_bi_ui_shm:
+    lea rdi, [V5_TMP1]; lea rsi, [v5k_ui_shm]; call str_eq
+    test rax, rax; jz .vp_chk_en
+    call v5_need_ui; mov r12, rax; call v5_emit_args
+    mov dil, 0xbf; call v5_eb; mov edi, 4; call v5_e4
+    mov rdi, r12; call v5_emit_call_off; jmp .vp_ret
 
 .vp_chk_en:
     # Tagged enum variant construction: Ok(v), Err(e), Some(v), None, Custom(v)
@@ -3132,6 +3184,7 @@ compile_ax_v5_elf64:
     mov  qword ptr [RT_OFF_EPOLL], 0
     mov  qword ptr [RT_OFF_HTTP], 0
     mov  qword ptr [RT_OFF_TLS13], 0
+    mov  qword ptr [RT_OFF_UI], 0
 
     # Zero ELF64 header
     lea rdi, [V5_BIN]; mov rsi, V5_HDR_SZ; call mem_zero

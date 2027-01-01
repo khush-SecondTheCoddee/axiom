@@ -1144,3 +1144,60 @@ rt_v6_http_start:
 .ht_resp:
     .ascii "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
 rt_v6_http_end:
+
+# ==================================================================
+# 18. Axiom v8.0.0 Raw Linux GUI / IPC / Frame-Pacing Syscalls (PIC)
+#     - memfd_create (319)
+#     - ftruncate    (77)
+#     - sendmsg      (46) — supports SCM_RIGHTS fd passing
+#     - recvmsg      (47) — supports SCM_RIGHTS fd receiving
+#     - clock_gettime(228) — CLOCK_MONOTONIC (1) for 60 FPS pacing
+# ==================================================================
+.global rt_v8_syscalls_start, rt_v8_syscalls_end
+rt_v8_syscalls_start:
+
+# memfd_create(rdi = name_cstr, rsi = flags) -> rax = fd
+.global rt_v8_memfd_create
+rt_v8_memfd_create:
+    mov  eax, 319
+    syscall
+    ret
+
+# ftruncate(rdi = fd, rsi = length) -> rax = 0 or -errno
+.global rt_v8_ftruncate
+rt_v8_ftruncate:
+    mov  eax, 77
+    syscall
+    ret
+
+# sendmsg(rdi = sockfd, rsi = msghdr_ptr, rdx = flags) -> rax = bytes or -errno
+.global rt_v8_sendmsg
+rt_v8_sendmsg:
+    mov  eax, 46
+    syscall
+    ret
+
+# recvmsg(rdi = sockfd, rsi = msghdr_ptr, rdx = flags) -> rax = bytes or -errno
+.global rt_v8_recvmsg
+rt_v8_recvmsg:
+    mov  eax, 47
+    syscall
+    ret
+
+# clock_gettime_ns() -> rax = monotonic nanoseconds (CLOCK_MONOTONIC = 1)
+.global rt_v8_clock_gettime_ns
+rt_v8_clock_gettime_ns:
+    push rbp
+    mov  rbp, rsp
+    sub  rsp, 16
+    mov  edi, 1                     # CLOCK_MONOTONIC
+    lea  rsi, [rbp - 16]
+    mov  eax, 228                   # sys_clock_gettime
+    syscall
+    mov  rax, qword ptr [rbp - 16]  # tv_sec
+    imul rax, rax, 1000000000
+    add  rax, qword ptr [rbp - 8]   # tv_nsec
+    leave
+    ret
+rt_v8_syscalls_end:
+

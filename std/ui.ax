@@ -1,0 +1,176 @@
+mod std_ui;
+
+/// Backend auto-selection priority: Wayland (0) -> X11 (1) -> AXUI v1 (2) -> extern "C" FFI (3).
+pub const BACKEND_WAYLAND: i64 = 0;
+pub const BACKEND_X11: i64 = 1;
+pub const BACKEND_AXUI: i64 = 2;
+pub const BACKEND_FFI: i64 = 3;
+
+/// Flex layout axes.
+pub const FLEX_ROW: i64 = 0;
+pub const FLEX_COLUMN: i64 = 1;
+
+pub enum UiBackendKind {
+  Wayland(i64),
+  X11(i64),
+  Axui(i64),
+  Ffi(i64),
+}
+
+pub trait UiBackend {
+  fn backend_id(self) -> i64 eff [pure];
+}
+
+pub struct Rect {
+  x: i64,
+  y: i64,
+  w: i64,
+  h: i64,
+}
+
+pub struct Padding {
+  top: i64,
+  right: i64,
+  bottom: i64,
+  left: i64,
+}
+
+pub struct EdgeInsets {
+  horizontal: i64,
+  vertical: i64,
+}
+
+pub struct LayoutCursor {
+  axis: i64,
+  x: i64,
+  y: i64,
+  gap: i64,
+}
+
+pub struct Theme {
+  is_dark: i64,
+  bg: i64,
+  panel: i64,
+  border: i64,
+  text: i64,
+  accent: i64,
+  accent_hover: i64,
+  muted: i64,
+}
+
+/// High-contrast dark theme default (ARGB8888).
+pub fn theme_dark() -> Theme
+  eff [pure]
+{
+  return Theme {
+    is_dark: 1,
+    bg: 4279244832,
+    panel: 4279968808,
+    border: 4281548612,
+    text: 4294309622,
+    accent: 4281962751,
+    accent_hover: 4284068863,
+    muted: 4287404720,
+  };
+}
+
+/// High-contrast light theme (ARGB8888).
+pub fn theme_light() -> Theme
+  eff [pure]
+{
+  return Theme {
+    is_dark: 0,
+    bg: 4294309622,
+    panel: 4294967295,
+    border: 4291350750,
+    text: 4279244832,
+    accent: 4280241131,
+    accent_hover: 4281962751,
+    muted: 4284771968,
+  };
+}
+
+/// Selects active backend: explicit override if >= 0, else Wayland -> X11 -> AXUI -> FFI.
+pub fn ui_select_backend(has_wayland: i64, has_x11: i64, has_axui: i64, override_id: i64) -> i64
+  eff [pure]
+{
+  if override_id >= 0 {
+    return override_id;
+  }
+  if has_wayland > 0 {
+    return BACKEND_WAYLAND;
+  }
+  if has_x11 > 0 {
+    return BACKEND_X11;
+  }
+  if has_axui > 0 {
+    return BACKEND_AXUI;
+  }
+  return BACKEND_FFI;
+}
+
+/// Splits a parent Rect horizontally into left/right panes (returns left pane width).
+pub fn ui_split_pane(total_w: i64, ratio_pct: i64) -> i64
+  eff [pure]
+{
+  return (total_w * ratio_pct) / 100;
+}
+
+/// Advances a layout cursor along FLEX_ROW or FLEX_COLUMN.
+pub fn ui_cursor_next(cur: LayoutCursor, item_w: i64, item_h: i64) -> LayoutCursor
+  eff [pure]
+{
+  if cur.axis == FLEX_ROW {
+    return LayoutCursor { axis: cur.axis, x: cur.x + item_w + cur.gap, y: cur.y, gap: cur.gap };
+  }
+  return LayoutCursor { axis: cur.axis, x: cur.x, y: cur.y + item_h + cur.gap, gap: cur.gap };
+}
+
+/// Immediate-mode widgets returning hit/interaction state (1 = clicked/active, 0 = idle).
+pub fn ui_label(x: i64, y: i64, w: i64, h: i64) -> i64 eff [pure] { return w + h; }
+pub fn ui_panel(x: i64, y: i64, w: i64, h: i64) -> i64 eff [pure] { return w * h; }
+pub fn ui_button(x: i64, y: i64, w: i64, h: i64, px: i64, py: i64, pressed: i64) -> i64
+  eff [pure]
+{
+  if pressed > 0 && px >= x && px < x + w && py >= y && py < y + h {
+    return 1;
+  }
+  return 0;
+}
+pub fn ui_text_input(x: i64, y: i64, w: i64, h: i64, len: i64) -> i64 eff [pure] { return len; }
+pub fn ui_checkbox(checked: i64, clicked: i64) -> i64
+  eff [pure]
+{
+  if clicked > 0 {
+    if checked > 0 { return 0; }
+    return 1;
+  }
+  return checked;
+}
+pub fn ui_progress_bar(w: i64, pct: i64) -> i64 eff [pure] { return (w * pct) / 100; }
+pub fn ui_list_view(selected: i64, item_count: i64, delta: i64) -> i64
+  eff [pure]
+{
+  let mut next = selected + delta;
+  if next < 0 { next = 0; }
+  if next >= item_count { next = item_count - 1; }
+  return next;
+}
+pub fn ui_scroll_bar(track_h: i64, view_items: i64, total_items: i64) -> i64
+  eff [pure]
+{
+  if total_items <= view_items { return track_h; }
+  return (track_h * view_items) / total_items;
+}
+pub fn ui_modal(open: i64, close_clicked: i64) -> i64
+  eff [pure]
+{
+  if close_clicked > 0 { return 0; }
+  return open;
+}
+pub fn ui_tabs(active: i64, clicked_idx: i64, tab_count: i64) -> i64
+  eff [pure]
+{
+  if clicked_idx >= 0 && clicked_idx < tab_count { return clicked_idx; }
+  return active;
+}
