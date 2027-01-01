@@ -66,7 +66,7 @@ _No inter-function call edges detected._
 
 ## 5. How to Run Independently
 
-Compiled straight into standalone static **ELF64 machine code** (zero Rust, zero Python, zero C, zero libc):
+Compiled straight into standalone static **ELF64 / WASM machine code** (zero Rust, zero Python, zero C, zero libc):
 
 ```bash
 (not built yet)

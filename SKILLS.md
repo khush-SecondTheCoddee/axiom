@@ -1,6 +1,6 @@
-# SKILLS.md — AI Agent Guide for Axiom (`.ax`) v2.0.0 (Stable 1.0)
+# SKILLS.md — AI Agent Guide for Axiom (`.ax`) v3.0.0
 
-Axiom is a **pure x86-64 low-level machine-language compiler** (written directly in `asm/*.s`, zero Rust, zero C, zero libc, zero external runtime). It lexes and analyzes `.ax` files against **120 static, semantic, ownership, effect, taint & security rules (`AX001`–`AX120`)** with exact `line:col` positions, emits **standalone static Linux x86-64 or ARM64 ELF64 binaries**, and automatically generates **accurate plain-English `CODEINFO.md` human reviews** based on actual observed behavior and call-graph propagation.
+Axiom is a **pure x86-64 low-level machine-language compiler** (written directly in `asm/*.s`, zero Rust, zero C, zero libc, zero external runtime). It resolves multi-file imports with cycle detection, lexes UTF-8 and raw strings, analyzes `.ax` files against **120 static, semantic, ownership, effect, taint-bitmask & entropy-secret rules (`AX001`–`AX120`)** with exact `line:col` positions and audit-logged suppressions, emits **standalone static Linux x86-64 ELF64, ARM64 ELF64, or WASI WebAssembly binaries**, formats source deterministically (`axiom fmt`), and generates **accurate plain-English `CODEINFO.md` human reviews**.
 
 ---
 
@@ -9,28 +9,34 @@ Axiom is a **pure x86-64 low-level machine-language compiler** (written directly
 ```bash
 AXIOM=./axiom
 make            # Build ./axiom once using GNU as + ld -nostdlib -static -z noexecstack
-make test       # Runs verify_asm.sh (8 checks) + audit_regression.sh (10 checks)
+make test       # Runs verify_asm.sh (8) + audit_regression.sh (10) + v3_regression.sh (11)
+make fuzz       # Runs 200-input fuzzer (400 invocations, zero crashes)
 ```
 
 Once built, `./axiom` runs with **zero external tools** (`PATH=/nonexistent`):
 
-1. **Check** with structured JSON diagnostics (exact `line` and `col`, all 120 rules, comments ignored):
+1. **Check** with structured JSON diagnostics (exact `line`, `col`, and audit-logged `suppressions`):
    ```bash
    $AXIOM check path/to/file.ax --json
    ```
-2. **Explain** any rule ID (`AX001`–`AX120`):
+2. **Format** deterministically (strips trailing WS, tabs → 2 spaces, `;;` → `;`, preserves strings):
+   ```bash
+   $AXIOM fmt path/to/file.ax --write
+   ```
+3. **Explain** any rule ID (`AX001`–`AX120`):
    ```bash
    $AXIOM explain AX051 --json
    ```
-3. **List** all 120 checks:
+4. **List** all 120 checks:
    ```bash
    $AXIOM checks --json
    ```
-4. **Fix** all `"severity": "error"` diagnostics before compiling.
-5. **Build** standalone static ELF64 binary (`x86_64` default, or `--target arm64` / `--target aarch64`) + auto-generate `CODEINFO.md`:
+5. **Fix** all `"severity": "error"` diagnostics before compiling (or use `@allow(AXxxx, "reason")` / `// axiom-ignore: AXxxx reason: ...` — reason string is mandatory and audited!).
+6. **Build** standalone static binary (`x86_64`, `--target arm64`, or `--target wasm`) + auto-generate `CODEINFO.md`:
    ```bash
    PATH=/nonexistent $AXIOM build path/to/file.ax -o out_bin --codeinfo CODEINFO.md
    PATH=/nonexistent $AXIOM build path/to/file.ax -o out_arm64 --target arm64 --codeinfo CODEINFO.md
+   PATH=/nonexistent $AXIOM build path/to/file.ax -o out.wasm --target wasm --codeinfo CODEINFO.md
    ```
 6. **Translate** any `.ax` file (even blocked/unsafe ones) to plain English for human review:
    ```bash

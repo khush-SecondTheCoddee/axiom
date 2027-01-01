@@ -30,6 +30,22 @@ LEX_DIAG_COUNT: .skip 8
 .global LEX_DIAG_BUF
 LEX_DIAG_BUF:   .skip 128 * 16
 
+# Audit-logged inline suppressions (max 64 × 80 bytes)
+#   +0:  rule_num (1..120)
+#   +8:  line (1-based)
+#   +16: flags (bit0 = has_reason, bit1 = applied)
+#   +24: reason (56 bytes, NUL-terminated)
+.equ MAX_SUPP, 64
+.equ SUPP_STRIDE, 80
+.global SUPP_COUNT
+SUPP_COUNT:     .skip 8
+.global SUPP_BUF
+SUPP_BUF:       .skip MAX_SUPP * SUPP_STRIDE
+
+.section .rodata
+s_ax_ignore:    .asciz "axiom-ignore:"
+s_reason_kw:    .asciz "reason:"
+
 .text
 
 # push_lex_diag(rdi = 1-based rule_num, rsi = line, rdx = col)
@@ -46,6 +62,166 @@ push_lex_diag:
     inc  rax
     mov  qword ptr [LEX_DIAG_COUNT], rax
 .pld_done:
+    ret
+
+# add_suppression(rdi = rule_num, rsi = line, rdx = reason_ptr, rcx = reason_len)
+.global add_suppression
+add_suppression:
+    push rbx
+    push r12
+    mov  rax, qword ptr [SUPP_COUNT]
+    cmp  rax, MAX_SUPP
+    jge  .as_done
+    imul r8, rax, SUPP_STRIDE
+    lea  rbx, [SUPP_BUF + r8]
+    mov  qword ptr [rbx + 0], rdi
+    mov  qword ptr [rbx + 8], rsi
+    xor  r9, r9
+    cmp  rcx, 0
+    jle  .as_cp_done
+    mov  r9, 1                     # has_reason = 1
+    cmp  rcx, 55
+    jle  .as_len_ok
+    mov  rcx, 55
+.as_len_ok:
+    xor  r10, r10
+.as_cp:
+    cmp  r10, rcx
+    jge  .as_cp_done
+    mov  r12b, byte ptr [rdx + r10]
+    cmp  r12b, 10
+    je   .as_cp_done
+    cmp  r12b, 13
+    je   .as_cp_done
+    mov  byte ptr [rbx + 24 + r10], r12b
+    inc  r10
+    jmp  .as_cp
+.as_cp_done:
+    mov  byte ptr [rbx + 24 + r10], 0
+    mov  qword ptr [rbx + 16], r9
+    inc  rax
+    mov  qword ptr [SUPP_COUNT], rax
+.as_done:
+    pop  r12
+    pop  rbx
+    ret
+
+# parse_supp_comment(rdi = ptr, rsi = len, rdx = line)
+# Recognizes: // axiom-ignore: AX061 [reason: why]
+parse_supp_comment:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov  r12, rdi
+    mov  r13, rsi
+    mov  r14, rdx
+    # Find "axiom-ignore:" inside comment
+    xor  rcx, rcx
+.psc_find:
+    mov  rax, r13
+    sub  rax, rcx
+    cmp  rax, 16
+    jl   .psc_done
+    xor  r8, r8
+.psc_cmp:
+    mov  al, byte ptr [s_ax_ignore + r8]
+    test al, al
+    jz   .psc_hit
+    mov  r9, rcx
+    add  r9, r8
+    cmp  al, byte ptr [r12 + r9]
+    jne  .psc_nxt
+    inc  r8
+    jmp  .psc_cmp
+.psc_nxt:
+    inc  rcx
+    jmp  .psc_find
+.psc_hit:
+    add  rcx, r8
+.psc_ws:
+    cmp  rcx, r13
+    jge  .psc_done
+    cmp  byte ptr [r12 + rcx], ' '
+    jne  .psc_ax
+    inc  rcx
+    jmp  .psc_ws
+.psc_ax:
+    mov  rax, r13
+    sub  rax, rcx
+    cmp  rax, 5
+    jl   .psc_done
+    cmp  byte ptr [r12 + rcx], 'A'
+    jne  .psc_done
+    cmp  byte ptr [r12 + rcx + 1], 'X'
+    jne  .psc_done
+    # Parse 3 digits
+    xor  rbx, rbx
+    mov  r8, 2
+.psc_dg:
+    cmp  r8, 5
+    jge  .psc_chk_rule
+    mov  r9, rcx
+    add  r9, r8
+    movzx eax, byte ptr [r12 + r9]
+    sub  eax, '0'
+    cmp  eax, 9
+    ja   .psc_done
+    imul rbx, rbx, 10
+    add  rbx, rax
+    inc  r8
+    jmp  .psc_dg
+.psc_chk_rule:
+    cmp  rbx, 1
+    jl   .psc_done
+    cmp  rbx, 120
+    jg   .psc_done
+    add  rcx, 5
+    # Optional "reason: ..."
+    xor  rdx, rdx                  # reason_ptr
+    xor  r10, r10                  # reason_len
+.psc_rf:
+    mov  rax, r13
+    sub  rax, rcx
+    cmp  rax, 7
+    jl   .psc_emit
+    xor  r8, r8
+.psc_rc:
+    mov  al, byte ptr [s_reason_kw + r8]
+    test al, al
+    jz   .psc_rhit
+    mov  r9, rcx
+    add  r9, r8
+    cmp  al, byte ptr [r12 + r9]
+    jne  .psc_rnxt
+    inc  r8
+    jmp  .psc_rc
+.psc_rnxt:
+    inc  rcx
+    jmp  .psc_rf
+.psc_rhit:
+    add  rcx, r8
+.psc_rws:
+    cmp  rcx, r13
+    jge  .psc_emit
+    cmp  byte ptr [r12 + rcx], ' '
+    jne  .psc_rgo
+    inc  rcx
+    jmp  .psc_rws
+.psc_rgo:
+    lea  rdx, [r12 + rcx]
+    mov  r10, r13
+    sub  r10, rcx
+.psc_emit:
+    mov  rdi, rbx
+    mov  rsi, r14
+    mov  rcx, r10
+    call add_suppression
+.psc_done:
+    pop  r14
+    pop  r13
+    pop  r12
+    pop  rbx
     ret
 
 # push_tok(rdi = kind, rsi = ptr, rdx = len, rcx = line, r8 = col)
@@ -65,8 +241,10 @@ push_tok:
 .pt_full:
     ret
 
-# is_ident_start(dil = byte) -> eax = 1 or 0
+# is_ident_start(dil = byte) -> eax = 1 or 0 (supports UTF-8 bytes >= 0x80)
 is_ident_start:
+    test dil, 0x80
+    jnz  .iis_y
     cmp  dil, '_'
     je   .iis_y
     cmp  dil, 'a'
@@ -110,6 +288,7 @@ lex_source:
     mov  r13, rsi              # src_len
     mov  qword ptr [TOK_COUNT], 0
     mov  qword ptr [LEX_DIAG_COUNT], 0
+    mov  qword ptr [SUPP_COUNT], 0
 
     # Pass 0: quick lexical line checks (AX001 trailing ws, AX002 tab indent, AX003 >100 chars)
     xor  r14, r14              # offset
@@ -271,6 +450,15 @@ lex_source:
     jmp  .lc_scan
 .lc_end:
     pop  rdx
+    push rdx
+    push rcx
+    mov  rdi, qword ptr [rsp + 32]    # start ptr (+16 for 2 pushes)
+    mov  rsi, rcx
+    sub  rsi, r14                     # comment len
+    mov  rdx, qword ptr [rsp + 16]    # start line
+    call parse_supp_comment
+    pop  rcx
+    pop  rdx
     test rdx, rdx
     jz   .lc_adv
     # Emit TOK_DOC (kind=5)
@@ -322,6 +510,37 @@ lex_source:
     jmp  .bc_scan
 
 .not_comment:
+    # Raw string literal r"..." (no backslash escaping)
+    cmp  al, 'r'
+    jne  .not_raw_str
+    mov  rcx, r14
+    inc  rcx
+    cmp  rcx, r13
+    jge  .not_raw_str
+    cmp  byte ptr [r12 + rcx], '"'
+    jne  .not_raw_str
+    mov  qword ptr [rsp + 0], r15     # line
+    mov  qword ptr [rsp + 8], rbx     # col
+    add  r14, 2                       # skip r"
+    add  rbx, 2
+    lea  rcx, [r12 + r14]
+    mov  qword ptr [rsp + 16], rcx
+    mov  rcx, r14
+.rstr_scan:
+    cmp  rcx, r13
+    jge  .str_end
+    mov  al, byte ptr [r12 + rcx]
+    cmp  al, '"'
+    je   .str_close
+    cmp  al, 10
+    jne  .rstr_n
+    inc  r15
+    mov  rbx, 0
+.rstr_n:
+    inc  rcx
+    inc  rbx
+    jmp  .rstr_scan
+.not_raw_str:
     # String literal "..." (supports \" and \\ escapes)
     cmp  al, '"'
     jne  .not_str

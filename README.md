@@ -1,14 +1,29 @@
-# Axiom (`.ax`) v2.0.0 (Stable 1.0) — Pure x86-64 Machine-Language Compiler
+# Axiom (`.ax`) v3.0.0 — Pure x86-64 Machine-Language Compiler
 
 **Zero Rust. Zero C. Zero Python. Zero Node. Zero libc. Zero external runtime.**
 
-Axiom is an AI-native, capability-secure, low-level programming language whose **entire compiler, lexer, semantic/ownership/borrow/call-graph analyzer, 120-rule security checker, plain-English `CODEINFO.md` translator, and direct x86-64 + ARM64 ELF64 machine-code emitters** are written in **pure x86-64 Assembly (`asm/*.s`)** talking directly to Linux kernel syscalls.
+Axiom is an AI-native, capability-secure, low-level programming language whose **entire compiler, multi-file module resolver, UTF-8/raw-string lexer, formatter (`axiom fmt`), semantic/ownership/borrow/call-graph analyzer, 120-rule security checker, plain-English `CODEINFO.md` translator, and direct x86-64 ELF64, ARM64 ELF64, and WASI WebAssembly emitters** are written in **pure x86-64 Assembly (`asm/*.s`)** talking directly to Linux kernel syscalls.
 
 > AI Agents: see [SKILLS.md](SKILLS.md) for the complete machine-readable workflow, rules, and CLI reference.
-> Benchmarks: see [benchmarks/COMPARISON.md](benchmarks/COMPARISON.md) (14 languages) and [benchmarks/INDEPENDENT_REPORT.md](benchmarks/INDEPENDENT_REPORT.md) (fresh untuned independent tests).
-> Compatibility: see [COMPATIBLE_DEVICES.md](COMPATIBLE_DEVICES.md) for supported CPUs, OSes, containers, ARM64 ELF64 target support, and automatic `CPUID` AVX2 → `x86-64-v1` fallback.
+> Roadmap & Honest Status: see [ROADMAP.md](ROADMAP.md) for implemented v3.0.0 capabilities vs. planned milestones.
+> Benchmarks: see [benchmarks/v3_results.json](benchmarks/v3_results.json), [benchmarks/COMPARISON.md](benchmarks/COMPARISON.md) (14 languages), and [benchmarks/INDEPENDENT_REPORT.md](benchmarks/INDEPENDENT_REPORT.md).
+> Compatibility: see [COMPATIBLE_DEVICES.md](COMPATIBLE_DEVICES.md) for supported CPUs, OSes, containers, ARM64 ELF64, WASI `.wasm`, and automatic `CPUID` AVX2 → `x86-64-v1` fallback.
 
-## What's New in v2.0.0 (Stable 1.0)
+## What's New in v3.0.0
+
+- **Multi-File Module System ([asm/modules.s](asm/modules.s))**: Resolves `import "file.ax";` and `use mod;` across files with DFS circular-import detection and unified transitive effect checking.
+- **Hardened Lexer ([asm/lexer.s](asm/lexer.s))**: Adds UTF-8 identifiers, raw string literals (`r"..."`), and graceful recovery on malformed/truncated/deeply-nested inputs (**200/200 fuzz inputs, 400 runs, 0 crashes** via `make fuzz`).
+- **Per-Sink Taint Bitmasks & Concat Propagation ([asm/checker.s](asm/checker.s))**: Tracks `TAINT_SQL`, `TAINT_SHELL`, `TAINT_XSS`, `TAINT_PATH` through aliases, `+` string concatenation, and helper calls. Verified sanitizers clear only their own bit (`escape_html` clears `TAINT_XSS` while preserving `TAINT_SQL`).
+- **Entropy, Hex & Base64 Secret Detection (`AX061`)**: Adds standalone hex keys (`≥32`), base64 tokens (`≥24`), and 128-bit unique-char diversity scoring (zero FPU/libc).
+- **Cross-Function Timing-Unsafe `AX063` + Branchless `const_time_eq`**: Marks callees receiving `SYM_SECRET` arguments and flags `==`/`!=` on parameters; lowers `const_time_eq("a", "b")` straight to branchless XOR-accumulate x86-64 machine code seeded with `lenA ^ lenB`.
+- **Audit-Logged Suppressions**: `@allow(AXxxx, "reason")` and `// axiom-ignore: AXxxx reason: ...` require a non-empty reason; unreasoned suppressions are ignored and recorded in both `--json` (`"suppressions":[...]`) and `CODEINFO.md`.
+- **Compile-Time Constant Folding ([asm/codegen.s](asm/codegen.s))**: Precedence-aware folding of `+`, `-`, `*`, `/`, `%` over integer literals and `const` symbols in `const`, `let`, and `print`.
+- **WebAssembly WASI MVP Emitter ([asm/codegen_wasm.s](asm/codegen_wasm.s))**: `--target wasm` emits a **175-byte** valid WASI `.wasm` module (`\0asm` v1, `fd_write`, `_start`).
+- **Deterministic Formatter ([asm/fmt.s](asm/fmt.s))**: `./axiom fmt <file.ax> [--write]` strips trailing whitespace, converts leading tabs → 2 spaces, collapses `;;` → `;`, preserves strings & comments, and ensures a single trailing newline.
+- **Zero-libc Core Stdlib Foundation (`core/`)**: Audited `core/math.ax` and `core/security.ax` pass all 120 checks with 0 errors.
+- **Measured v3.0.0 Performance (`133 KB` compiler)**: `0.158 ms` cold-start (`391 B` x86-64), `0.236–0.685 ms` build, `6.395 ms` AVX2 / `11.308 ms` `x86-64-v1` fallback on 20M modular loop, `0.175 ms` `O(1)` 50M linear sum.
+
+## What Was in v2.0.0 (Stable 1.0)
 
 Built directly in response to the black-box Security & Static-Analysis Audit Report:
 

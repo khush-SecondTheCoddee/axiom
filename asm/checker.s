@@ -41,6 +41,13 @@
 .equ SYM_IS_COPY,   256
 .equ SYM_FOR_VAR,   512
 .equ SYM_PARAM,     1024
+# Per-sink taint bitmasks (stored in sym+32 alongside SYM_TAINTED)
+.equ TAINT_SQL,     4096
+.equ TAINT_SHELL,   8192
+.equ TAINT_XSS,     16384
+.equ TAINT_PATH,    32768
+.equ TAINT_ALL,     (SYM_TAINTED | TAINT_SQL | TAINT_SHELL | TAINT_XSS | TAINT_PATH)
+.equ TAINT_BITS,    (TAINT_SQL | TAINT_SHELL | TAINT_XSS | TAINT_PATH)
 
 # FN flags
 .equ FN_PUB,        1
@@ -210,6 +217,9 @@ kw_esc_html:    .asciz "escape_html"
 kw_san_url:     .asciz "sanitize_url"
 kw_san_log:     .asciz "sanitize_log"
 kw_const_eq:    .asciz "const_eq"
+kw_ct_eq:       .asciz "const_time_eq"
+kw_allow:       .asciz "allow"
+p_at:           .asciz "@"
 
 p_dsemi:        .asciz ";;"
 p_dotstar:      .asciz ".*"
@@ -286,6 +296,35 @@ sn_key:         .asciz "key"
 emit_diag_lc:
     push rbx
     push r12
+    # Check audit-logged suppressions (only suppress when reason is present!)
+    mov  rcx, qword ptr [SUPP_COUNT]
+    test rcx, rcx
+    jz   .edlc_nosupp
+    xor  r8, r8
+.edlc_sl:
+    cmp  r8, rcx
+    jge  .edlc_nosupp
+    imul r9, r8, 80
+    lea  r10, [SUPP_BUF + r9]
+    cmp  qword ptr [r10 + 0], rdi
+    jne  .edlc_sn
+    mov  r11, qword ptr [r10 + 8]
+    cmp  r11, rsi
+    je   .edlc_sline
+    inc  r11
+    cmp  r11, rsi
+    jne  .edlc_sn
+.edlc_sline:
+    test qword ptr [r10 + 16], 1   # requires non-empty reason!
+    jz   .edlc_sn
+    or   qword ptr [r10 + 16], 2   # mark applied = 1
+    pop  r12
+    pop  rbx
+    ret
+.edlc_sn:
+    inc  r8
+    jmp  .edlc_sl
+.edlc_nosupp:
     mov  r12, qword ptr [DIAG_COUNT]
     cmp  r12, 512
     jge  .edlc_full
@@ -425,15 +464,18 @@ str_is_secret_literal:
     CK_SP sp_aiza
     CK_SP sp_jwt
     CK_SP sp_pem
-    # Heuristic entropy check: len >= 20 and >= 3 char classes (upper, lower, digit, punct)
+    # Heuristic entropy + hex + base64 check (baseline x86-64-v1, zero FPU/libc)
     cmp  r12, 20
     jl   .sl_no
     xor  rcx, rcx
     xor  r8d, r8d                  # class mask
+    xor  r9, r9                    # unique bitmap [0..63]
+    xor  r10, r10                  # unique bitmap [64..127]
+    mov  r11, 3                    # bit0=all_hex, bit1=all_b64
 .ent_l:
     cmp  rcx, r12
     jge  .ent_done
-    mov  al, byte ptr [rbx + rcx]
+    movzx eax, byte ptr [rbx + rcx]
     cmp  al, ' '
     je   .sl_no                    # normal English sentence has spaces
     cmp  al, 9
@@ -444,11 +486,35 @@ str_is_secret_literal:
     je   .sl_no                    # HTML markup is not a credential literal
     cmp  al, '>'
     je   .sl_no
+    # Set unique bit for ASCII 0..127
+    cmp  eax, 64
+    jge  .ub_hi
+    push rcx
+    mov  ecx, eax
+    mov  rdx, 1
+    shl  rdx, cl
+    or   r9, rdx
+    pop  rcx
+    jmp  .ub_cls
+.ub_hi:
+    cmp  eax, 128
+    jge  .ub_cls
+    push rcx
+    lea  ecx, [eax - 64]
+    mov  rdx, 1
+    shl  rdx, cl
+    or   r10, rdx
+    pop  rcx
+.ub_cls:
+    # Check hex / b64 / char classes
     cmp  al, 'A'
     jl   .e_lo
     cmp  al, 'Z'
     jg   .e_lo
     or   r8d, 1
+    cmp  al, 'F'
+    jle  .e_nxt
+    and  r11, ~1                   # not hex
     jmp  .e_nxt
 .e_lo:
     cmp  al, 'a'
@@ -456,6 +522,9 @@ str_is_secret_literal:
     cmp  al, 'z'
     jg   .e_dg
     or   r8d, 2
+    cmp  al, 'f'
+    jle  .e_nxt
+    and  r11, ~1
     jmp  .e_nxt
 .e_dg:
     cmp  al, '0'
@@ -466,10 +535,61 @@ str_is_secret_literal:
     jmp  .e_nxt
 .e_sym:
     or   r8d, 8
+    and  r11, ~1                   # not hex
+    cmp  al, '+'
+    je   .e_nxt
+    cmp  al, '/'
+    je   .e_nxt
+    cmp  al, '='
+    je   .e_nxt
+    cmp  al, '_'
+    je   .e_nxt
+    cmp  al, '-'
+    je   .e_nxt
+    and  r11, ~2                   # not base64
 .e_nxt:
     inc  rcx
     jmp  .ent_l
 .ent_done:
+    # Count unique ASCII chars in (r9, r10) -> edi
+    xor  edi, edi
+    mov  rax, r9
+.cu_1:
+    test rax, rax
+    jz   .cu_2prep
+    mov  edx, eax
+    and  edx, 1
+    add  edi, edx
+    shr  rax, 1
+    jmp  .cu_1
+.cu_2prep:
+    mov  rax, r10
+.cu_2:
+    test rax, rax
+    jz   .cu_done
+    mov  edx, eax
+    and  edx, 1
+    add  edi, edx
+    shr  rax, 1
+    jmp  .cu_2
+.cu_done:
+    # Rule A: standalone hex key (len >= 32, all hex, >= 6 distinct chars)
+    cmp  r12, 32
+    jl   .chk_b64
+    test r11, 1
+    jz   .chk_b64
+    cmp  edi, 6
+    jge  .sl_yes
+.chk_b64:
+    # Rule B: high-entropy base64 token (len >= 24, all b64, >= 10 distinct chars)
+    cmp  r12, 24
+    jl   .chk_cls
+    test r11, 2
+    jz   .chk_cls
+    cmp  edi, 10
+    jge  .sl_yes
+.chk_cls:
+    # Rule C: len >= 20, >= 3 char classes, >= 8 distinct chars
     xor  eax, eax
     mov  ecx, r8d
 .cnt_b:
@@ -482,6 +602,8 @@ str_is_secret_literal:
     jmp  .cnt_b
 .cnt_bd:
     cmp  eax, 3
+    jl   .sl_no
+    cmp  edi, 8
     jge  .sl_yes
 .sl_no:
     xor  eax, eax
@@ -696,6 +818,93 @@ run_all_checks:
     # Step 1: PROPER LEXING (separates comments, strings, doc comments, exact line/col!)
     call lex_source
     mov  r13, rax                  # total tokens (incl EOF)
+
+    # Step 1b: Parse @allow(AXxxx, "reason") attribute suppressions into SUPP_BUF
+    xor  r12, r12
+.allow_l:
+    mov  rax, r13
+    sub  rax, r12
+    cmp  rax, 5
+    jl   .allow_done
+    mov  rdi, r12
+    call tok_at
+    mov  rbx, rax                  # '@'
+    mov  rdi, rbx
+    lea  rsi, [p_at]
+    call tok_eq
+    test eax, eax
+    jz   .allow_n
+    lea  rdi, [r12 + 1]
+    call tok_at
+    mov  rdi, rax
+    lea  rsi, [kw_allow]
+    call tok_eq
+    test eax, eax
+    jz   .allow_n
+    lea  rdi, [r12 + 2]
+    call tok_at
+    mov  rdi, rax
+    lea  rsi, [p_lparen]
+    call tok_eq
+    test eax, eax
+    jz   .allow_n
+    lea  rdi, [r12 + 3]
+    call tok_at
+    mov  r8, rax                   # AXxxx token
+    cmp  qword ptr [r8 + 16], 5
+    jne  .allow_n
+    mov  r9, qword ptr [r8 + 8]
+    cmp  byte ptr [r9 + 0], 'A'
+    jne  .allow_n
+    cmp  byte ptr [r9 + 1], 'X'
+    jne  .allow_n
+    # Parse 3 digits
+    xor  r14, r14
+    mov  rcx, 2
+.al_dg:
+    cmp  rcx, 5
+    jge  .al_dg_ok
+    movzx eax, byte ptr [r9 + rcx]
+    sub  eax, '0'
+    cmp  eax, 9
+    ja   .allow_n
+    imul r14, r14, 10
+    add  r14, rax
+    inc  rcx
+    jmp  .al_dg
+.al_dg_ok:
+    cmp  r14, 1
+    jl   .allow_n
+    cmp  r14, 120
+    jg   .allow_n
+    # Optional , "reason"
+    xor  rdx, rdx
+    xor  rcx, rcx
+    lea  rax, [r12 + 5]
+    cmp  rax, r13
+    jge  .al_reg
+    lea  rdi, [r12 + 4]
+    call tok_at
+    mov  rdi, rax
+    lea  rsi, [p_comma]
+    call tok_eq
+    test eax, eax
+    jz   .al_reg
+    lea  rdi, [r12 + 5]
+    call tok_at
+    cmp  qword ptr [rax + 0], 4    # TOK_STR
+    jne  .al_reg
+    mov  rdx, qword ptr [rax + 8]
+    mov  rcx, qword ptr [rax + 16]
+.al_reg:
+    mov  rax, qword ptr [rbx + 24]
+    mov  esi, eax                  # line
+    mov  rdi, r14                  # rule_num
+    call add_suppression
+.allow_n:
+    inc  r12
+    jmp  .allow_l
+.allow_done:
 
     # Emit lexical hygiene findings (AX001, AX002, AX003) recorded by lexer
     xor  rbx, rbx
@@ -1108,7 +1317,7 @@ run_all_checks:
     call tok_eq
     test eax, eax
     jz   .pp_sec
-    or   r10, SYM_TAINTED
+    or   r10, TAINT_ALL
     jmp  .pp_add
 .pp_sec:
     mov  rdi, r9
@@ -1414,11 +1623,24 @@ run_all_checks:
     test rax, rax
     jz   .sec_cmp_rhs
     test qword ptr [rax + 32], SYM_SECRET
-    jz   .sec_cmp_rhs
+    jz   .sc_l_param
     mov  rdi, 63
     mov  rsi, rbx
     call emit_diag_tok
     jmp  .p2_next
+.sc_l_param:
+    test qword ptr [rax + 32], SYM_PARAM
+    jz   .sec_cmp_rhs
+    mov  rcx, qword ptr [CUR_FN_IDX]
+    test rcx, rcx
+    js   .sec_cmp_rhs
+    imul rcx, rcx, 96
+    lea  rdx, [r12 + 1]
+    shl  rdx, 16
+    mov  r8, qword ptr [FN_TBL + rcx + 88]
+    and  r8, 0xffff
+    or   r8, rdx
+    mov  qword ptr [FN_TBL + rcx + 88], r8
 .sec_cmp_rhs:
     lea  rdi, [r12 + 1]
     call tok_at
@@ -1433,7 +1655,21 @@ run_all_checks:
     test rax, rax
     jz   .p2_next
     test qword ptr [rax + 32], SYM_SECRET
+    jnz  .sc_emit_63
+    test qword ptr [rax + 32], SYM_PARAM
     jz   .p2_next
+    mov  rcx, qword ptr [CUR_FN_IDX]
+    test rcx, rcx
+    js   .p2_next
+    imul rcx, rcx, 96
+    lea  rdx, [r12 + 1]
+    shl  rdx, 16
+    mov  r8, qword ptr [FN_TBL + rcx + 88]
+    and  r8, 0xffff
+    or   r8, rdx
+    mov  qword ptr [FN_TBL + rcx + 88], r8
+    jmp  .p2_next
+.sc_emit_63:
     mov  rdi, 63
     mov  rsi, rbx
     call emit_diag_tok
@@ -2107,7 +2343,43 @@ run_all_checks:
     js   .p2_next
     mov  rdi, qword ptr [CUR_FN_IDX]
     mov  rsi, rax
+    push rax
     call add_call_edge
+    pop  r15                       # callee fn_idx
+    # Check if any argument passed to callee is SYM_SECRET -> mark FN_TBL[callee]+88 |= 1
+    lea  r10, [r12 + 2]
+.cs_arg_l:
+    cmp  r10, r13
+    jge  .p2_next
+    mov  rdi, r10
+    call tok_at
+    mov  r11, rax
+    mov  rdi, r11
+    lea  rsi, [p_rparen]
+    call tok_eq
+    test eax, eax
+    jnz  .p2_next
+    mov  rdi, r11
+    lea  rsi, [p_semi]
+    call tok_eq
+    test eax, eax
+    jnz  .p2_next
+    cmp  qword ptr [r11 + 0], 1
+    jne  .cs_arg_n
+    mov  rdi, r11
+    lea  rsi, [TMP_TOK_STR2]
+    call copy_tok_str
+    lea  rdi, [TMP_TOK_STR2]
+    call sym_find
+    test rax, rax
+    jz   .cs_arg_n
+    test qword ptr [rax + 32], SYM_SECRET
+    jz   .cs_arg_n
+    imul rcx, r15, 96
+    or   qword ptr [FN_TBL + rcx + 88], 1
+.cs_arg_n:
+    inc  r10
+    jmp  .cs_arg_l
     jmp  .p2_next
 
 .ck_sym_use:
@@ -2204,7 +2476,7 @@ run_all_checks:
     call tok_eq
     test eax, eax
     jz   .dl_t_sec
-    or   qword ptr [rsp + 8], SYM_TAINTED
+    or   qword ptr [rsp + 8], TAINT_ALL
     jmp  .dl_sn
 .dl_t_sec:
     mov  rdi, r9
@@ -2245,13 +2517,13 @@ run_all_checks:
     cmp  qword ptr [r9 + 0], 4     # TOK_STR
     jne  .dl_rhs_id
     test qword ptr [rsp + 8], SYM_SECRET
-    jz   .dl_commit
+    jz   .dl_scan_concat
     cmp  qword ptr [r9 + 16], 4    # len >= 4
-    jl   .dl_commit
+    jl   .dl_scan_concat
     mov  rdi, 61
     mov  rsi, r9
     call emit_diag_tok
-    jmp  .dl_commit
+    jmp  .dl_scan_concat
 
 .dl_rhs_id:
     # Check borrows: `ref x` / `mutref x`
@@ -2265,27 +2537,27 @@ run_all_checks:
     call tok_eq
     test eax, eax
     jnz  .dl_mut_bor
-    # Check sanitizers (clear taint!)
+    # Check verified sanitizers (clear ONLY their specific taint bit!)
     mov  rdi, r9
     lea  rsi, [kw_san_sql]
     call tok_eq
     test eax, eax
-    jnz  .dl_clear_taint
+    jnz  .dl_san_sql
     mov  rdi, r9
     lea  rsi, [kw_san_cmd]
     call tok_eq
     test eax, eax
-    jnz  .dl_clear_taint
+    jnz  .dl_san_cmd
     mov  rdi, r9
     lea  rsi, [kw_san_path]
     call tok_eq
     test eax, eax
-    jnz  .dl_clear_taint
+    jnz  .dl_san_path
     mov  rdi, r9
     lea  rsi, [kw_esc_html]
     call tok_eq
     test eax, eax
-    jnz  .dl_clear_taint
+    jnz  .dl_san_xss
     mov  rdi, r9
     lea  rsi, [kw_san_url]
     call tok_eq
@@ -2296,9 +2568,9 @@ run_all_checks:
     call tok_eq
     test eax, eax
     jnz  .dl_clear_taint
-    # Check alias propagation: `let b = a;` (propagates TAINT, SECRET, and MOVE for non-copy!)
+    # Check alias propagation: `let b = a;` (propagates TAINT_BITS, SECRET, and MOVE for non-copy!)
     cmp  qword ptr [r9 + 0], 1
-    jne  .dl_commit
+    jne  .dl_scan_concat
     mov  rdi, r9
     lea  rsi, [TMP_TOK_STR2]
     call copy_tok_str
@@ -2317,14 +2589,14 @@ run_all_checks:
     call tok_eq
     test eax, eax
     jnz  .dl_mark_src_taint
-    # Check `ident(arg0, ...)` — propagate taint/secret from any argument!
+    # Check `ident(arg0, ...)` — propagate taint bits/secret from any argument!
     lea  rdi, [r15 + 2]
     call tok_at
     mov  rdi, rax
     lea  rsi, [p_lparen]
     call tok_eq
     test eax, eax
-    jz   .dl_commit
+    jz   .dl_scan_concat
     lea  r10, [r15 + 3]            # first arg token index
 .dl_arg_l:
     cmp  r10, r13
@@ -2351,30 +2623,21 @@ run_all_checks:
     call sym_find
     test rax, rax
     jz   .dl_arg_n
-    test qword ptr [rax + 32], SYM_TAINTED
-    jz   .dl_arg_sec
-    or   qword ptr [rsp + 8], SYM_TAINTED
-.dl_arg_sec:
-    test qword ptr [rax + 32], SYM_SECRET
-    jz   .dl_arg_n
-    or   qword ptr [rsp + 8], SYM_SECRET
+    mov  rdx, qword ptr [rax + 32]
+    and  rdx, (TAINT_ALL | SYM_SECRET)
+    or   qword ptr [rsp + 8], rdx
 .dl_arg_n:
     inc  r10
     jmp  .dl_arg_l
 .dl_mark_src_taint:
-    or   qword ptr [rsp + 8], SYM_TAINTED
+    or   qword ptr [rsp + 8], TAINT_ALL
     jmp  .dl_commit
 .dl_rhs_sym_hit:
     mov  r10, rax                  # rhs sym
     mov  r11, qword ptr [r10 + 32]
-    test r11, SYM_TAINTED
-    jz   .dl_pr_sec
-    or   qword ptr [rsp + 8], SYM_TAINTED
-.dl_pr_sec:
-    test r11, SYM_SECRET
-    jz   .dl_pr_mv
-    or   qword ptr [rsp + 8], SYM_SECRET
-.dl_pr_mv:
+    mov  rdx, r11
+    and  rdx, (TAINT_ALL | SYM_SECRET)
+    or   qword ptr [rsp + 8], rdx
     # Check if next tok after rhs ident is `;` (pure move of non-copy value!)
     lea  rdi, [r15 + 2]
     call tok_at
@@ -2382,7 +2645,7 @@ run_all_checks:
     lea  rsi, [p_semi]
     call tok_eq
     test eax, eax
-    jz   .dl_commit
+    jz   .dl_scan_concat
     test r11, SYM_IS_COPY
     jnz  .dl_commit
     test r11, SYM_MOVED
@@ -2401,8 +2664,95 @@ run_all_checks:
     mov  qword ptr [LAST_MOVED_TOK], rax
     jmp  .dl_commit
 
-.dl_clear_taint:
+# Scan RHS expression (e.g. `"SELECT " + user_input`) up to `;` to propagate taint/secret!
+.dl_scan_concat:
+    lea  r10, [r15 + 1]
+.dl_cc_l:
+    cmp  r10, r13
+    jge  .dl_commit
+    mov  rdi, r10
+    call tok_at
+    mov  r11, rax
+    mov  rdi, r11
+    lea  rsi, [p_semi]
+    call tok_eq
+    test eax, eax
+    jnz  .dl_commit
+    cmp  qword ptr [r11 + 0], 1
+    jne  .dl_cc_n
+    mov  rdi, r11
+    lea  rsi, [TMP_TOK_STR2]
+    call copy_tok_str
+    lea  rdi, [TMP_TOK_STR2]
+    call sym_find
+    test rax, rax
+    jz   .dl_cc_n
+    mov  rdx, qword ptr [rax + 32]
+    and  rdx, (TAINT_ALL | SYM_SECRET)
+    or   qword ptr [rsp + 8], rdx
+.dl_cc_n:
+    inc  r10
+    jmp  .dl_cc_l
+
+# Verified per-sink sanitizer clearing:
+# Gather input taint bits from arg(s) first, then clear ONLY the verified bit!
+.dl_san_sql:
+    mov  r11, ~TAINT_SQL
+    jmp  .dl_san_apply
+.dl_san_cmd:
+    mov  r11, ~TAINT_SHELL
+    jmp  .dl_san_apply
+.dl_san_path:
+    mov  r11, ~TAINT_PATH
+    jmp  .dl_san_apply
+.dl_san_xss:
+    mov  r11, ~TAINT_XSS
+    jmp  .dl_san_apply
+.dl_san_apply:
+    push r11
+    lea  r10, [r15 + 3]
+.dsa_l:
+    cmp  r10, r13
+    jge  .dsa_done
+    mov  rdi, r10
+    call tok_at
+    mov  rbx, rax
+    mov  rdi, rbx
+    lea  rsi, [p_rparen]
+    call tok_eq
+    test eax, eax
+    jnz  .dsa_done
+    mov  rdi, rbx
+    lea  rsi, [p_semi]
+    call tok_eq
+    test eax, eax
+    jnz  .dsa_done
+    cmp  qword ptr [rbx + 0], 1
+    jne  .dsa_n
+    mov  rdi, rbx
+    lea  rsi, [TMP_TOK_STR2]
+    call copy_tok_str
+    lea  rdi, [TMP_TOK_STR2]
+    call sym_find
+    test rax, rax
+    jz   .dsa_n
+    mov  rdx, qword ptr [rax + 32]
+    and  rdx, (TAINT_ALL | SYM_SECRET)
+    or   qword ptr [rsp + 16], rdx # +8 for push r11
+.dsa_n:
+    inc  r10
+    jmp  .dsa_l
+.dsa_done:
+    pop  r11
+    and  qword ptr [rsp + 8], r11
+    # Clear SYM_TAINTED if no specific taint bits remain
+    test qword ptr [rsp + 8], TAINT_BITS
+    jnz  .dl_commit
     and  qword ptr [rsp + 8], ~SYM_TAINTED
+    jmp  .dl_commit
+
+.dl_clear_taint:
+    and  qword ptr [rsp + 8], ~TAINT_ALL
     jmp  .dl_commit
 
 .dl_imm_bor:
@@ -2563,6 +2913,28 @@ run_all_checks:
     inc  rbx
     jmp  .ef_loop
 .ef_done:
+    # Step 6: Cross-function timing-unsafe equality detection (AX063)
+    xor  rbx, rbx
+.xsec_l:
+    cmp  rbx, qword ptr [FN_COUNT]
+    jge  .xsec_done
+    imul rax, rbx, 96
+    mov  rcx, qword ptr [FN_TBL + rax + 88]
+    test rcx, 1                    # received a secret from caller?
+    jz   .xsec_n
+    shr  rcx, 16
+    test rcx, rcx                  # compared a param with == / != ?
+    jz   .xsec_n
+    dec  rcx
+    mov  rdi, rcx
+    call tok_at
+    mov  rsi, rax
+    mov  rdi, 63
+    call emit_diag_tok
+.xsec_n:
+    inc  rbx
+    jmp  .xsec_l
+.xsec_done:
 
     add  rsp, 40
     pop  r15
@@ -2587,7 +2959,29 @@ check_arg_taint:
     call sym_find
     test rax, rax
     jz   .cat_done
-    test qword ptr [rax + 32], SYM_TAINTED
+    mov  rcx, qword ptr [rax + 32]
+    # Per-sink taint bitmask check
+    mov  rdx, TAINT_ALL
+    cmp  r12, 51
+    jne  .cat_52
+    mov  rdx, TAINT_SQL
+    jmp  .cat_tst
+.cat_52:
+    cmp  r12, 52
+    jne  .cat_53
+    mov  rdx, TAINT_SHELL
+    jmp  .cat_tst
+.cat_53:
+    cmp  r12, 53
+    jne  .cat_54
+    mov  rdx, TAINT_PATH
+    jmp  .cat_tst
+.cat_54:
+    cmp  r12, 54
+    jne  .cat_tst
+    mov  rdx, TAINT_XSS
+.cat_tst:
+    test rcx, rdx
     jz   .cat_done
     mov  rdi, r12
     mov  rsi, rbx

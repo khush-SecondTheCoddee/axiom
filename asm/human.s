@@ -76,8 +76,14 @@ h_pipe5:    .asciz " | "
 h_pipe_bt:  .asciz "` | "
 h_pipe_end: .asciz " |\n"
 h_na:       .asciz "(not built yet)"
-h_sec5:     .asciz "\n## 5. How to Run Independently\n\nCompiled straight into standalone static **ELF64 machine code** (zero Rust, zero Python, zero C, zero libc):\n\n```bash\n"
+h_sec5:     .asciz "\n## 5. How to Run Independently\n\nCompiled straight into standalone static **ELF64 / WASM machine code** (zero Rust, zero Python, zero C, zero libc):\n\n```bash\n"
 h_sec5_end: .asciz "\n```\n"
+h_supp_hdr: .asciz "\n### Audit-Logged Suppressions (`@allow` / `axiom-ignore`)\n\n"
+h_supp_tbl: .asciz "| Rule | Line | Status | Reason |\n| --- | --- | --- | --- |\n"
+h_supp_ax:  .asciz "| `AX"
+h_supp_ap:  .asciz "APPLIED"
+h_supp_un:  .asciz "UNAPPLIED (missing reason or unmatched)"
+h_supp_nr:  .asciz "(no reason provided — NOT suppressed)"
 
 e_io_r:     .asciz "io.read "
 e_io_w:     .asciz "io.write "
@@ -362,6 +368,47 @@ write_codeinfo_md:
     jmp  .diag_l
 
 .sec5:
+    # Emit Audit-Logged Suppressions if any exist
+    cmp  qword ptr [SUPP_COUNT], 0
+    je   .sec5_real
+    AP h_supp_hdr
+    AP h_supp_tbl
+    xor  rbx, rbx
+.sp_l:
+    cmp  rbx, qword ptr [SUPP_COUNT]
+    jge  .sec5_real
+    imul rax, rbx, 80
+    lea  r12, [SUPP_BUF + rax]
+    AP h_pipe1
+    mov  rax, qword ptr [r12 + 0]
+    dec  rax
+    imul rax, rax, 56
+    mov  rdx, qword ptr [CHECKS_TABLE + rax + 0]
+    AP_REG rdx
+    AP h_pipe_bt
+    mov  rdx, qword ptr [r12 + 8]
+    AP_I64 rdx
+    AP h_pipe5
+    test qword ptr [r12 + 16], 2
+    jz   .sp_unap
+    AP h_supp_ap
+    jmp  .sp_rsn
+.sp_unap:
+    AP h_supp_un
+.sp_rsn:
+    AP h_pipe5
+    test qword ptr [r12 + 16], 1
+    jz   .sp_norsn
+    lea  rdx, [r12 + 24]
+    AP_REG rdx
+    jmp  .sp_end
+.sp_norsn:
+    AP h_supp_nr
+.sp_end:
+    AP h_pipe_end
+    inc  rbx
+    jmp  .sp_l
+.sec5_real:
     AP h_sec5
     mov  rdx, qword ptr [rsp + 8]
     test rdx, rdx

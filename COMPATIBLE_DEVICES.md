@@ -6,8 +6,9 @@ Axiom compiles directly to **static Linux ELF64 machine code** (`x86_64` and `ar
 - **x86-64 Universal Fallback (baseline `x86-64-v1` branchless `cmovge`)** via an **Intel-official runtime `CPUID` + `OSXSAVE` + `XGETBV` check** on older pre-2013 x86-64 CPUs or non-AVX2 virtual machines — **zero `SIGILL` crashes**
 - **x86-64 `O(1)` Linear Sum Folding** for pure linear `for` accumulation loops
 - **ARM64 (`aarch64`) Direct Target (`--target arm64`)** emitting standalone static Linux ARM64 ELF64 binaries (`EM_AARCH64 = 183`, `p_align = 0x10000`, `SYS_WRITE = 64`, `SYS_EXIT = 93`)
+- **WebAssembly WASI MVP Target (`--target wasm`)** emitting standalone `.wasm` modules (`\0asm` v1, `wasi_snapshot_preview1.fd_write`, `_start`) — `175 bytes` on `machine_demo.ax`!
 
-> The `./axiom` compiler itself also avoids SSE4.2 `popcnt` (using a portable bit-count loop) so the compiler runs on baseline `x86-64-v1` CPUs too.
+> The `./axiom` compiler itself (`133 KB` static binary) avoids SSE4.2 `popcnt` so the compiler runs on baseline `x86-64-v1` CPUs too.
 
 ---
 

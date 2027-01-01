@@ -44,6 +44,7 @@ kw_let:         .asciz "let "
 kw_mut:         .asciz "mut "
 kw_print:       .asciz "print("
 kw_escape:      .asciz "escape_html(\""
+kw_ct_eq_cg:    .asciz "const_time_eq(\""
 kw_return:      .asciz "return "
 kw_for:         .asciz "for "
 kw_main:        .asciz "fn main("
@@ -555,6 +556,180 @@ parse_int_lit:
     xor  rdx, rdx
     ret
 
+# eval_const_atom(rdi = ptr) -> rax = val, rdx = 1/0, rsi = next_ptr
+eval_const_atom:
+    push rbx
+    push r12
+    call skip_spaces
+    mov  r12, rax
+    # Try int literal
+    mov  rdi, r12
+    call parse_int_lit
+    test rdx, rdx
+    jz   .eca_id
+    # Advance r12 past optional '-' and digits
+    cmp  byte ptr [r12], '-'
+    jne  .eca_dg
+    inc  r12
+.eca_dg:
+    mov  cl, byte ptr [r12]
+    cmp  cl, '0'
+    jl   .eca_ok
+    cmp  cl, '9'
+    jg   .eca_ok
+    inc  r12
+    jmp  .eca_dg
+.eca_ok:
+    mov  rsi, r12
+    mov  rdx, 1
+    pop  r12
+    pop  rbx
+    ret
+.eca_id:
+    # Try const identifier
+    sub  rsp, 48
+    mov  rdi, r12
+    mov  rsi, rsp
+    call parse_ident
+    mov  rbx, rax                  # next_ptr
+    cmp  byte ptr [rsp], 0
+    je   .eca_no
+    mov  rdi, rsp
+    call lookup_const
+    test rdx, rdx
+    jz   .eca_no
+    add  rsp, 48
+    mov  rsi, rbx
+    mov  rdx, 1
+    pop  r12
+    pop  rbx
+    ret
+.eca_no:
+    add  rsp, 48
+    xor  rdx, rdx
+    mov  rsi, r12
+    pop  r12
+    pop  rbx
+    ret
+
+# eval_const_term(rdi = ptr) -> rax = val, rdx = 1/0, rsi = next_ptr
+eval_const_term:
+    push rbx
+    push r12
+    push r13
+    call eval_const_atom
+    test rdx, rdx
+    jz   .ect_fail
+    mov  r12, rax                  # acc
+    mov  r13, rsi                  # cur_ptr
+.ect_loop:
+    mov  rdi, r13
+    call skip_spaces
+    mov  r13, rax
+    mov  bl, byte ptr [r13]
+    cmp  bl, '*'
+    je   .ect_op
+    cmp  bl, '/'
+    je   .ect_op
+    cmp  bl, '%'
+    jne  .ect_ok
+.ect_op:
+    lea  rdi, [r13 + 1]
+    call eval_const_atom
+    test rdx, rdx
+    jz   .ect_fail
+    mov  r13, rsi
+    cmp  bl, '*'
+    jne  .ect_div
+    imul r12, rax
+    jmp  .ect_loop
+.ect_div:
+    test rax, rax
+    jz   .ect_fail                 # avoid host SIGFPE on div/mod by 0
+    mov  rcx, rax
+    mov  rax, r12
+    cqo
+    idiv rcx
+    cmp  bl, '/'
+    jne  .ect_mod
+    mov  r12, rax
+    jmp  .ect_loop
+.ect_mod:
+    mov  r12, rdx
+    jmp  .ect_loop
+.ect_ok:
+    mov  rax, r12
+    mov  rsi, r13
+    mov  rdx, 1
+    pop  r13
+    pop  r12
+    pop  rbx
+    ret
+.ect_fail:
+    xor  rdx, rdx
+    pop  r13
+    pop  r12
+    pop  rbx
+    ret
+
+# eval_const_expr(rdi = ptr) -> rax = val, rdx = 1/0 (must stop at ';', ')', '\n', or '\0')
+eval_const_expr:
+    push rbx
+    push r12
+    push r13
+    call eval_const_term
+    test rdx, rdx
+    jz   .ece_fail
+    mov  r12, rax
+    mov  r13, rsi
+.ece_loop:
+    mov  rdi, r13
+    call skip_spaces
+    mov  r13, rax
+    mov  bl, byte ptr [r13]
+    cmp  bl, '+'
+    je   .ece_op
+    cmp  bl, '-'
+    jne  .ece_end
+.ece_op:
+    lea  rdi, [r13 + 1]
+    call eval_const_term
+    test rdx, rdx
+    jz   .ece_fail
+    mov  r13, rsi
+    cmp  bl, '+'
+    jne  .ece_sub
+    add  r12, rax
+    jmp  .ece_loop
+.ece_sub:
+    sub  r12, rax
+    jmp  .ece_loop
+.ece_end:
+    # Ensure expression cleanly ended (don't fold `var + 1` or `1.5`)
+    cmp  bl, ';'
+    je   .ece_ok
+    cmp  bl, ')'
+    je   .ece_ok
+    cmp  bl, 10
+    je   .ece_ok
+    cmp  bl, 13
+    je   .ece_ok
+    test bl, bl
+    jnz  .ece_fail
+.ece_ok:
+    mov  rax, r12
+    mov  rdx, 1
+    pop  r13
+    pop  r12
+    pop  rbx
+    ret
+.ece_fail:
+    xor  rdx, rdx
+    pop  r13
+    pop  r12
+    pop  rbx
+    ret
+
 # lookup_const(rdi = name) -> rax = val, rdx = 1 if found else 0
 lookup_const:
     push rbx
@@ -756,7 +931,7 @@ compile_ax_to_elf64:
     mov  rdi, r14
     call skip_spaces
     mov  rdi, rax
-    call parse_int_lit
+    call eval_const_expr
     test rdx, rdx
     jz   .p1_next
     mov  rsi, rax
@@ -898,9 +1073,9 @@ compile_ax_to_elf64:
     jmp  .next_stmt
 
 .let_int_or_const:
-    # Try int literal first
+    # Try constant-folded int expression first
     mov  rdi, r14
-    call parse_int_lit
+    call eval_const_expr
     test rdx, rdx
     jz   .let_try_str
     mov  rdx, rax
@@ -1024,8 +1199,193 @@ compile_ax_to_elf64:
     call emit_sys_write_ro
     jmp  .next_stmt
 .pr_try_num:
+    # Check built-in branchless constant-time intrinsic: print(const_time_eq("a", "b"))
     mov  rdi, r14
-    call parse_int_lit
+    lea  rsi, [kw_ct_eq_cg]
+    call str_starts_with
+    test rax, rax
+    jz   .pr_try_fold
+    add  r14, 15                   # skip 'const_time_eq("'
+    # Parse string A into TMP_STR
+    xor  rcx, rcx
+.cta_cp:
+    mov  al, byte ptr [r14 + rcx]
+    cmp  al, '"'
+    je   .cta_d
+    test al, al
+    jz   .cta_d
+    cmp  rcx, 255
+    jge  .cta_d
+    mov  byte ptr [TMP_STR + rcx], al
+    inc  rcx
+    jmp  .cta_cp
+.cta_d:
+    mov  r8, rcx                   # lenA
+    lea  r14, [r14 + rcx]
+    cmp  byte ptr [r14], '"'
+    jne  .next_stmt
+    inc  r14
+.cta_ws:
+    mov  al, byte ptr [r14]
+    cmp  al, ' '
+    je   .cta_wsp
+    cmp  al, ','
+    je   .cta_wsp
+    jmp  .cta_q2
+.cta_wsp:
+    inc  r14
+    jmp  .cta_ws
+.cta_q2:
+    cmp  byte ptr [r14], '"'
+    jne  .next_stmt
+    inc  r14
+    # Parse string B into TMP_STR + 256
+    xor  rcx, rcx
+.ctb_cp:
+    mov  al, byte ptr [r14 + rcx]
+    cmp  al, '"'
+    je   .ctb_d
+    test al, al
+    jz   .ctb_d
+    cmp  rcx, 255
+    jge  .ctb_d
+    mov  byte ptr [TMP_STR + 256 + rcx], al
+    inc  rcx
+    jmp  .ctb_cp
+.ctb_d:
+    mov  r9, rcx                   # lenB
+    # max_len = max(lenA, lenB) (at least 1 so loop always executes cleanly)
+    mov  r10, r8
+    cmp  r9, r10
+    jle  .ct_max_ok
+    mov  r10, r9
+.ct_max_ok:
+    test r10, r10
+    jnz  .ct_pad
+    mov  r10, 1
+.ct_pad:
+    # Zero-pad both buffers up to max_len in memory
+    mov  rcx, r8
+.ct_pz_a:
+    cmp  rcx, r10
+    jge  .ct_pz_b_init
+    mov  byte ptr [TMP_STR + rcx], 0
+    inc  rcx
+    jmp  .ct_pz_a
+.ct_pz_b_init:
+    mov  rcx, r9
+.ct_pz_b:
+    cmp  rcx, r10
+    jge  .ct_store_ro
+    mov  byte ptr [TMP_STR + 256 + rcx], 0
+    inc  rcx
+    jmp  .ct_pz_b
+.ct_store_ro:
+    push r8
+    push r9
+    push r10
+    lea  rdi, [TMP_STR]
+    mov  rsi, r10
+    call ro_append_bytes
+    push rax                       # ro_off_A
+    lea  rdi, [TMP_STR + 256]
+    mov  rsi, qword ptr [rsp + 8]  # max_len
+    call ro_append_bytes
+    mov  r11, rax                  # ro_off_B
+    pop  rcx                       # ro_off_A
+    pop  r10                       # max_len
+    pop  r9                        # lenB
+    pop  r8                        # lenA
+    # Emit branchless XOR-accumulate comparison in raw x86-64:
+    #   mov rsi, imm64 (strA) [PATCH]
+    push r11
+    push r10
+    push r9
+    push r8
+    push rcx
+    mov  dil, 0x48; call emit_byte
+    mov  dil, 0xbe; call emit_byte
+    mov  rax, qword ptr [BIN_LEN]
+    mov  rdx, qword ptr [PATCH_COUNT]
+    shl  rdx, 4
+    mov  qword ptr [PATCH_TBL + rdx + 0], rax
+    pop  rcx
+    mov  qword ptr [PATCH_TBL + rdx + 8], rcx
+    inc  qword ptr [PATCH_COUNT]
+    xor  rdi, rdi; call emit_u64
+    #   mov rdi, imm64 (strB) [PATCH]
+    mov  dil, 0x48; call emit_byte
+    mov  dil, 0xbf; call emit_byte
+    mov  rax, qword ptr [BIN_LEN]
+    mov  rdx, qword ptr [PATCH_COUNT]
+    shl  rdx, 4
+    mov  qword ptr [PATCH_TBL + rdx + 0], rax
+    pop  r8
+    pop  r9
+    pop  r10
+    pop  r11
+    mov  qword ptr [PATCH_TBL + rdx + 8], r11
+    inc  qword ptr [PATCH_COUNT]
+    push r8; push r9; push r10
+    xor  rdi, rdi; call emit_u64
+    pop  r10; pop r9; pop r8
+    #   mov ecx, max_len
+    mov  dil, 0xb9; call emit_byte
+    mov  edi, r10d; call emit_u32
+    #   mov eax, lenA ^ lenB   (branchless length-difference seed!)
+    mov  dil, 0xb8; call emit_byte
+    mov  edi, r8d
+    xor  edi, r9d
+    call emit_u32
+    # Branchless loop (24 bytes total):
+    #   44 0f b6 06   movzx r8d, byte ptr [rsi]
+    #   44 0f b6 0f   movzx r9d, byte ptr [rdi]
+    #   45 31 c8      xor   r8d, r9d
+    #   44 09 c0      or    eax, r8d
+    #   48 ff c6      inc   rsi
+    #   48 ff c7      inc   rdi
+    #   ff c9         dec   ecx
+    #   75 e8         jnz   -24
+    mov  dil, 0x44; call emit_byte
+    mov  dil, 0x0f; call emit_byte
+    mov  dil, 0xb6; call emit_byte
+    mov  dil, 0x06; call emit_byte
+    mov  dil, 0x44; call emit_byte
+    mov  dil, 0x0f; call emit_byte
+    mov  dil, 0xb6; call emit_byte
+    mov  dil, 0x0f; call emit_byte
+    mov  dil, 0x45; call emit_byte
+    mov  dil, 0x31; call emit_byte
+    mov  dil, 0xc8; call emit_byte
+    mov  dil, 0x44; call emit_byte
+    mov  dil, 0x09; call emit_byte
+    mov  dil, 0xc0; call emit_byte
+    mov  dil, 0x48; call emit_byte
+    mov  dil, 0xff; call emit_byte
+    mov  dil, 0xc6; call emit_byte
+    mov  dil, 0x48; call emit_byte
+    mov  dil, 0xff; call emit_byte
+    mov  dil, 0xc7; call emit_byte
+    mov  dil, 0xff; call emit_byte
+    mov  dil, 0xc9; call emit_byte
+    mov  dil, 0x75; call emit_byte
+    mov  dil, 0xe8; call emit_byte
+    #   test eax, eax; sete al; movzx edi, al
+    mov  dil, 0x85; call emit_byte
+    mov  dil, 0xc0; call emit_byte
+    mov  dil, 0x0f; call emit_byte
+    mov  dil, 0x94; call emit_byte
+    mov  dil, 0xc0; call emit_byte
+    mov  dil, 0x0f; call emit_byte
+    mov  dil, 0xb6; call emit_byte
+    mov  dil, 0xf8; call emit_byte
+    #   call __rt_print_i64
+    mov  rdi, qword ptr [rsp + 16]
+    call emit_call_rel32
+    jmp  .next_stmt
+.pr_try_fold:
+    mov  rdi, r14
+    call eval_const_expr
     test rdx, rdx
     jz   .pr_try_ident
     mov  rdi, rax

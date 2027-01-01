@@ -12,13 +12,14 @@ SRC_BUF:        .skip 262144        # 256 KiB source buffer
 .global OUT_BUF
 OUT_BUF:        .skip 262144        # 256 KiB output buffer (JSON / CODEINFO.md)
 OUT_LEN:        .skip 8
-TARGET_ARM64:   .skip 8
+TARGET_MODE:    .skip 8            # 0=x86_64, 1=arm64, 2=wasm
 
 .section .rodata
 cmd_check:      .asciz "check"
 cmd_build:      .asciz "build"
 cmd_doc:        .asciz "doc"
 cmd_human:      .asciz "human"
+cmd_fmt:        .asciz "fmt"
 cmd_checks:     .asciz "checks"
 cmd_explain:    .asciz "explain"
 cmd_version:    .asciz "--version"
@@ -29,28 +30,35 @@ flag_json:      .asciz "--json"
 flag_out:       .asciz "-o"
 flag_codeinfo:  .asciz "--codeinfo"
 flag_target:    .asciz "--target"
+flag_write:     .asciz "--write"
 tgt_arm64:      .asciz "arm64"
 tgt_aarch64:    .asciz "aarch64"
+tgt_wasm:       .asciz "wasm"
 default_out:    .asciz "axiom_out"
 default_md:     .asciz "CODEINFO.md"
 
 msg_usage:
-    .ascii "Axiom v2.0.0 (Stable 1.0) — Pure x86-64 Machine-Language Compiler (Zero Rust, Zero C, Zero libc)\n\n"
+    .ascii "Axiom v3.0.0 — Pure x86-64 Machine-Language Compiler (Zero Rust, Zero C, Zero libc)\n\n"
     .ascii "USAGE:\n"
-    .ascii "  ./axiom build <file.ax> [-o out] [--target x86_64|arm64] [--codeinfo path]\n"
-    .ascii "  ./axiom check <file.ax> [--json]                     Run 120 token-driven checks (exact line:col)\n"
+    .ascii "  ./axiom build <file.ax> [-o out] [--target x86_64|arm64|wasm] [--codeinfo path]\n"
+    .ascii "  ./axiom check <file.ax> [--json]                     Run 120 checks + modules + suppressions\n"
+    .ascii "  ./axiom fmt <file.ax> [--write]                      Deterministic source formatter\n"
     .ascii "  ./axiom doc <file.ax> [-o CODEINFO.md]               Translate code to plain English CODEINFO.md\n"
     .ascii "  ./axiom checks [--json]                              List all 120 enforced checks (AX001-AX120)\n"
     .ascii "  ./axiom explain <AXxxx> [--json]                     Explain a check rule\n"
     .ascii "  ./axiom --version                                    Show compiler version\n"
     .byte 0
 
-msg_ver:        .asciz "axiom 2.0.0 (Stable 1.0: pure x86-64 asm, lexer, ownership, call-graph, AVX2/v1, ARM64 ELF64, 120 checks)\n"
+msg_ver:        .asciz "axiom 3.0.0 (pure x86-64 asm, modules, UTF-8/raw lexer, taint bitmasks, entropy secrets, const-fold, const_time_eq, AVX2/v1, ARM64 ELF64, WASI WASM, fmt)\n"
 msg_read_err:   .asciz "Error: failed to read input file.\n"
+msg_cycle_err:  .asciz "Error: circular import detected in module dependency graph.\n"
 msg_built1:     .asciz "Built standalone x86-64 ELF64 binary `"
 msg_built1_a64: .asciz "Built standalone ARM64 (aarch64) ELF64 binary `"
+msg_built1_wsm: .asciz "Built standalone WebAssembly (WASI MVP) module `"
 msg_built2:     .asciz "` ("
 msg_built3:     .asciz " bytes, zero external tools, zero libc).\n"
+msg_fmt_ok:     .asciz "Formatted `"
+msg_fmt_end:    .asciz "` deterministically.\n"
 msg_md_ok:      .asciz "Generated plain-English review: `"
 msg_md_end:     .asciz "`\n"
 msg_aborted:    .asciz "Compilation aborted: blocking security/safety errors found.\n"
@@ -102,6 +110,12 @@ j_d_msg:        .asciz "\",\"line\":"
 j_d_col:        .asciz ",\"col\":"
 j_d_hint:       .asciz ",\"hint\":\""
 j_d_end:        .asciz "\"}"
+j_res_sup:      .asciz "],\"suppressions\":["
+j_s_code:       .asciz "{\"code\":\""
+j_s_line:       .asciz "\",\"line\":"
+j_s_app:        .asciz ",\"applied\":"
+j_s_rsn:        .asciz ",\"reason\":\""
+j_s_end:        .asciz "\"}"
 j_res_close:    .asciz "]}\n"
 
 .text
@@ -164,6 +178,12 @@ _start:
     call str_eq
     test rax, rax
     jnz  .do_build
+
+    mov  rdi, r14
+    lea  rsi, [cmd_fmt]
+    call str_eq
+    test rax, rax
+    jnz  .do_fmt
 
     mov  rdi, r14
     lea  rsi, [cmd_doc]
@@ -432,7 +452,9 @@ append_check_json:
     mov  rdi, r14
     lea  rsi, [SRC_BUF]
     mov  rdx, 262144
-    call read_file_all
+    call load_ax_with_imports
+    cmp  rax, -2
+    je   .err_cycle
     test rax, rax
     js   .err_read
     mov  rsi, rax
@@ -552,6 +574,43 @@ append_check_json:
 .ck_jend:
     lea  rdi, [OUT_BUF]
     mov  rsi, r14
+    lea  rdx, [j_res_sup]
+    call buf_append_cstr
+    xor  rbx, rbx
+.ck_sloop:
+    cmp  rbx, qword ptr [SUPP_COUNT]
+    jge  .ck_send
+    test rbx, rbx
+    jz   .ck_snoc
+    lea  rdi, [OUT_BUF]; mov rsi, r14; lea rdx, [j_comma]; call buf_append_cstr
+.ck_snoc:
+    imul rax, rbx, 80
+    lea  r15, [SUPP_BUF + rax]
+    lea  rdi, [OUT_BUF]; mov rsi, r14; lea rdx, [j_s_code]; call buf_append_cstr
+    mov  rax, qword ptr [r15 + 0]
+    dec  rax
+    imul rax, rax, 56
+    mov  rdx, qword ptr [CHECKS_TABLE + rax + 0]
+    lea  rdi, [OUT_BUF]; mov rsi, r14; call buf_append_cstr
+    lea  rdi, [OUT_BUF]; mov rsi, r14; lea rdx, [j_s_line]; call buf_append_cstr
+    lea  rdi, [OUT_BUF]; mov rsi, r14; mov rdx, qword ptr [r15 + 8]; call buf_append_i64
+    lea  rdi, [OUT_BUF]; mov rsi, r14; lea rdx, [j_s_app]; call buf_append_cstr
+    test qword ptr [r15 + 16], 2
+    jz   .ck_sapp_f
+    lea  rdx, [s_true]
+    jmp  .ck_sapp_p
+.ck_sapp_f:
+    lea  rdx, [s_false]
+.ck_sapp_p:
+    lea  rdi, [OUT_BUF]; mov rsi, r14; call buf_append_cstr
+    lea  rdi, [OUT_BUF]; mov rsi, r14; lea rdx, [j_s_rsn]; call buf_append_cstr
+    lea  rdi, [OUT_BUF]; mov rsi, r14; lea rdx, [r15 + 24]; call buf_append_json_escaped
+    lea  rdi, [OUT_BUF]; mov rsi, r14; lea rdx, [j_s_end]; call buf_append_cstr
+    inc  rbx
+    jmp  .ck_sloop
+.ck_send:
+    lea  rdi, [OUT_BUF]
+    mov  rsi, r14
     lea  rdx, [j_res_close]
     call buf_append_cstr
     mov  rdi, 1
@@ -669,7 +728,9 @@ append_check_json:
     mov  rdi, r14
     lea  rsi, [SRC_BUF]
     mov  rdx, 262144
-    call read_file_all
+    call load_ax_with_imports
+    cmp  rax, -2
+    je   .err_cycle
     test rax, rax
     js   .err_read
     push rax
@@ -693,12 +754,65 @@ append_check_json:
     call sys_exit_code
 
 # ------------------------------------------------------------------
-# axiom build <file.ax> [-o out] [--target x86_64|arm64] [--codeinfo path]
+# axiom fmt <file.ax> [--write]
+# ------------------------------------------------------------------
+.do_fmt:
+    cmp  r12, 3
+    jl   .do_usage
+    mov  r14, qword ptr [r13 + 16]  # src_path
+    xor  r15, r15                   # in_place = 0
+    cmp  r12, 4
+    jl   .fmt_read
+    mov  rdi, qword ptr [r13 + 24]
+    lea  rsi, [flag_write]
+    call str_eq
+    mov  r15, rax
+.fmt_read:
+    mov  rdi, r14
+    lea  rsi, [SRC_BUF]
+    mov  rdx, 262144
+    call read_file_all
+    test rax, rax
+    js   .err_read
+    lea  rdi, [SRC_BUF]
+    mov  rsi, rax
+    lea  rdx, [OUT_BUF]
+    mov  rcx, 262144
+    call format_ax_source
+    mov  rbx, rax                   # formatted len
+    test r15, r15
+    jz   .fmt_stdout
+    mov  rdi, r14
+    lea  rsi, [OUT_BUF]
+    mov  rdx, rbx
+    mov  rcx, 420
+    call write_file_all
+    test rax, rax
+    js   .err_read
+    lea  rdi, [msg_fmt_ok]
+    call print_cstr
+    mov  rdi, r14
+    call print_cstr
+    lea  rdi, [msg_fmt_end]
+    call print_cstr
+    xor  rdi, rdi
+    call sys_exit_code
+.fmt_stdout:
+    mov  rdi, 1
+    lea  rsi, [OUT_BUF]
+    mov  rdx, rbx
+    mov  rax, 1
+    syscall
+    xor  rdi, rdi
+    call sys_exit_code
+
+# ------------------------------------------------------------------
+# axiom build <file.ax> [-o out] [--target x86_64|arm64|wasm] [--codeinfo path]
 # ------------------------------------------------------------------
 .do_build:
     cmp  r12, 3
     jl   .do_usage
-    mov  qword ptr [TARGET_ARM64], 0
+    mov  qword ptr [TARGET_MODE], 0
     mov  r14, qword ptr [r13 + 16]  # src_path
     lea  r15, [default_out]         # out_bin_path
     lea  rbp, [default_md]          # codeinfo_path
@@ -745,12 +859,19 @@ append_check_json:
     lea  rsi, [tgt_aarch64]
     call str_eq
     test rax, rax
+    jnz  .bld_set_a64
+    mov  rdi, qword ptr [r13 + rbx*8]
+    lea  rsi, [tgt_wasm]
+    call str_eq
+    test rax, rax
     jz   .bld_set_x64
+    mov  qword ptr [TARGET_MODE], 2
+    jmp  .bld_next
 .bld_set_a64:
-    mov  qword ptr [TARGET_ARM64], 1
+    mov  qword ptr [TARGET_MODE], 1
     jmp  .bld_next
 .bld_set_x64:
-    mov  qword ptr [TARGET_ARM64], 0
+    mov  qword ptr [TARGET_MODE], 0
 .bld_next:
     inc  rbx
     jmp  .bld_args
@@ -758,7 +879,9 @@ append_check_json:
     mov  rdi, r14
     lea  rsi, [SRC_BUF]
     mov  rdx, 262144
-    call read_file_all
+    call load_ax_with_imports
+    cmp  rax, -2
+    je   .err_cycle
     test rax, rax
     js   .err_read
     mov  rbx, rax                   # save src_len
@@ -792,26 +915,38 @@ append_check_json:
     call sys_exit_code
 
 .bld_emit:
-    # 4. Directly emit standalone static ELF64 binary (x86-64 or ARM64)
+    # 4. Directly emit standalone static binary (x86-64 ELF64, ARM64 ELF64, or WASI WASM)
     lea  rdi, [SRC_BUF]
     mov  rsi, rbx
     mov  rdx, r15
-    cmp  qword ptr [TARGET_ARM64], 0
-    jne  .bld_emit_a64
+    mov  rax, qword ptr [TARGET_MODE]
+    cmp  rax, 1
+    je   .bld_emit_a64
+    cmp  rax, 2
+    je   .bld_emit_wasm
     call compile_ax_to_elf64
     jmp  .bld_emit_done
 .bld_emit_a64:
     call compile_ax_to_arm64
+    jmp  .bld_emit_done
+.bld_emit_wasm:
+    call compile_ax_to_wasm
 .bld_emit_done:
     test rax, rax
     js   .err_read
     push rax
-    cmp  qword ptr [TARGET_ARM64], 0
-    jne  .bld_msg_a64
+    mov  rax, qword ptr [TARGET_MODE]
+    cmp  rax, 1
+    je   .bld_msg_a64
+    cmp  rax, 2
+    je   .bld_msg_wasm
     lea  rdi, [msg_built1]
     jmp  .bld_msg_p
 .bld_msg_a64:
     lea  rdi, [msg_built1_a64]
+    jmp  .bld_msg_p
+.bld_msg_wasm:
+    lea  rdi, [msg_built1_wsm]
 .bld_msg_p:
     call print_cstr
     mov  rdi, r15
@@ -830,6 +965,12 @@ append_check_json:
     lea  rdi, [msg_md_end]
     call print_cstr
     xor  rdi, rdi
+    call sys_exit_code
+
+.err_cycle:
+    lea  rdi, [msg_cycle_err]
+    call eprint_cstr
+    mov  rdi, 1
     call sys_exit_code
 
 .err_read:

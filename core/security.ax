@@ -1,0 +1,16 @@
+mod core_security;
+
+/// Escapes HTML metacharacters (<, >, &, ", ') to prevent XSS.
+pub fn safe_html(raw: Tainted<Str>) -> Sanitized<Str>
+  eff [pure]
+{
+  let clean: Sanitized<Str> = escape_html(raw);
+  return clean;
+}
+
+/// Constant-time comparison contract wrapper (branchless XOR-accumulate intrinsic).
+pub fn verify_digest_ct(expected: Secret<Str>, actual: Secret<Str>) -> bool
+  eff [pure]
+{
+  return const_time_eq(expected, actual);
+}
