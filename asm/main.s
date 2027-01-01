@@ -20,6 +20,7 @@ cmd_build:      .asciz "build"
 cmd_doc:        .asciz "doc"
 cmd_human:      .asciz "human"
 cmd_fmt:        .asciz "fmt"
+cmd_lsp:        .asciz "lsp"
 cmd_checks:     .asciz "checks"
 cmd_explain:    .asciz "explain"
 cmd_version:    .asciz "--version"
@@ -38,18 +39,19 @@ default_out:    .asciz "axiom_out"
 default_md:     .asciz "CODEINFO.md"
 
 msg_usage:
-    .ascii "Axiom v3.0.0 — Pure x86-64 Machine-Language Compiler (Zero Rust, Zero C, Zero libc)\n\n"
+    .ascii "Axiom v3.1.0 — Pure x86-64 Machine-Language Compiler (Zero Rust, Zero C, Zero libc)\n\n"
     .ascii "USAGE:\n"
     .ascii "  ./axiom build <file.ax> [-o out] [--target x86_64|arm64|wasm] [--codeinfo path]\n"
     .ascii "  ./axiom check <file.ax> [--json]                     Run 120 checks + modules + suppressions\n"
     .ascii "  ./axiom fmt <file.ax> [--write]                      Deterministic source formatter\n"
+    .ascii "  ./axiom lsp                                          Start stdio JSON-RPC 2.0 Language Server\n"
     .ascii "  ./axiom doc <file.ax> [-o CODEINFO.md]               Translate code to plain English CODEINFO.md\n"
     .ascii "  ./axiom checks [--json]                              List all 120 enforced checks (AX001-AX120)\n"
     .ascii "  ./axiom explain <AXxxx> [--json]                     Explain a check rule\n"
     .ascii "  ./axiom --version                                    Show compiler version\n"
     .byte 0
 
-msg_ver:        .asciz "axiom 3.0.0 (pure x86-64 asm, modules, UTF-8/raw lexer, taint bitmasks, entropy secrets, const-fold, const_time_eq, AVX2/v1, ARM64 ELF64, WASI WASM, fmt)\n"
+msg_ver:        .asciz "axiom 3.1.0 (pure x86-64 asm, modules, UTF-8/raw lexer, taint bitmasks, const-secret AX063, branchless const_time_eq x86-64/ARM64, WASI WASM, fmt, stdio LSP)\n"
 msg_read_err:   .asciz "Error: failed to read input file.\n"
 msg_cycle_err:  .asciz "Error: circular import detected in module dependency graph.\n"
 msg_built1:     .asciz "Built standalone x86-64 ELF64 binary `"
@@ -184,6 +186,12 @@ _start:
     call str_eq
     test rax, rax
     jnz  .do_fmt
+
+    mov  rdi, r14
+    lea  rsi, [cmd_lsp]
+    call str_eq
+    test rax, rax
+    jnz  .do_lsp
 
     mov  rdi, r14
     lea  rsi, [cmd_doc]
@@ -750,6 +758,11 @@ append_check_json:
     call print_cstr
     lea  rdi, [msg_md_end]
     call print_cstr
+    xor  rdi, rdi
+    call sys_exit_code
+
+.do_lsp:
+    call run_lsp_server
     xor  rdi, rdi
     call sys_exit_code
 

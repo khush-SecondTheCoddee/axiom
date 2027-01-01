@@ -1,13 +1,20 @@
-# Axiom (`.ax`) v3.0.0 — Pure x86-64 Machine-Language Compiler
+# Axiom (`.ax`) v3.1.0 — Pure x86-64 Machine-Language Compiler
 
 **Zero Rust. Zero C. Zero Python. Zero Node. Zero libc. Zero external runtime.**
 
-Axiom is an AI-native, capability-secure, low-level programming language whose **entire compiler, multi-file module resolver, UTF-8/raw-string lexer, formatter (`axiom fmt`), semantic/ownership/borrow/call-graph analyzer, 120-rule security checker, plain-English `CODEINFO.md` translator, and direct x86-64 ELF64, ARM64 ELF64, and WASI WebAssembly emitters** are written in **pure x86-64 Assembly (`asm/*.s`)** talking directly to Linux kernel syscalls.
+Axiom is an AI-native, capability-secure, low-level programming language whose **entire compiler, multi-file module resolver, UTF-8/raw-string lexer, formatter (`axiom fmt`), stdio JSON-RPC 2.0 Language Server (`axiom lsp`), semantic/ownership/borrow/call-graph analyzer, 120-rule security checker, plain-English `CODEINFO.md` translator, and direct x86-64 ELF64, ARM64 ELF64, and WASI WebAssembly emitters** are written in **pure x86-64 Assembly (`asm/*.s`)** talking directly to Linux kernel syscalls.
 
 > AI Agents: see [SKILLS.md](SKILLS.md) for the complete machine-readable workflow, rules, and CLI reference.
-> Roadmap & Honest Status: see [ROADMAP.md](ROADMAP.md) for implemented v3.0.0 capabilities vs. planned milestones.
+> Roadmap & Honest Status: see [ROADMAP.md](ROADMAP.md) for implemented v3.1.0 capabilities vs. planned milestones.
 > Benchmarks: see [benchmarks/v3_results.json](benchmarks/v3_results.json), [benchmarks/COMPARISON.md](benchmarks/COMPARISON.md) (14 languages), and [benchmarks/INDEPENDENT_REPORT.md](benchmarks/INDEPENDENT_REPORT.md).
 > Compatibility: see [COMPATIBLE_DEVICES.md](COMPATIBLE_DEVICES.md) for supported CPUs, OSes, containers, ARM64 ELF64, WASI `.wasm`, and automatic `CPUID` AVX2 → `x86-64-v1` fallback.
+
+## What's New in v3.1.0
+
+- **Top-Level Secret Constant Tracking (`CONST_SEC_TBL`, [asm/checker.s](asm/checker.s))**: Closes cross-function `AX063` when `const` secrets (e.g., `SIGNING_SEED_HEX`) are passed into helper functions comparing parameters with `==`/`!=`.
+- **Split SQL / Shell Concatenation (`AX051`/`AX052`/`AX058`/`AX059`)**: Case-insensitive matching across broader SQL (`select `, `insert `, `delete `, `update `, `drop `, `union `, `where `, `from `) and shell (`sh -c`, `bash -c`, `/bin/sh`, `cmd /c`, `tar `, `zip `, `rm -rf`, `curl `, `wget `, `ssh `, `sudo `) patterns on either side of `+`, including helper functions returning concatenated strings.
+- **ARM64 Branchless `const_time_eq` ([asm/codegen_arm64.s](asm/codegen_arm64.s))**: Emits pure branchless AArch64 `ldrb`/`eor`/`orr`/`subs`/`b.ne`/`cset` machine code seeded with `lenA ^ lenB` (464 B `EM_AARCH64` ELF64; `Rd`-preserving `ADR` patcher).
+- **Zero-libc Stdio LSP Server ([asm/lsp.s](asm/lsp.s))**: `./axiom lsp` speaks JSON-RPC 2.0 (`Content-Length:` framing) supporting `initialize`, `textDocument/didOpen`, `textDocument/didChange` (pushing `publishDiagnostics` with exact 0-based `line:character`), `textDocument/hover`, `shutdown`, and `exit(0)`.
 
 ## What's New in v3.0.0
 

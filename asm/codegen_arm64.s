@@ -36,6 +36,7 @@ a64_kw_let:     .asciz "let "
 a64_kw_mut:     .asciz "mut "
 a64_kw_print:   .asciz "print("
 a64_kw_escape:  .asciz "escape_html(\""
+a64_kw_cteq:    .asciz "const_time_eq(\""
 a64_kw_main:    .asciz "fn main("
 
 .text
@@ -535,6 +536,154 @@ compile_ax_to_arm64:
     jmp  .a_nxt
 .a_pr_id:
     mov  rdi, r14
+    lea  rsi, [a64_kw_cteq]
+    call str_starts_with
+    test rax, rax
+    jz   .a_pr_int
+    add  r14, 15                   # skip 'const_time_eq("'
+    xor  rcx, rcx
+.act_a:
+    mov  al, byte ptr [r14 + rcx]
+    cmp  al, '"'
+    je   .act_ad
+    test al, al
+    jz   .act_ad
+    cmp  rcx, 255
+    jge  .act_ad
+    mov  byte ptr [A64_TMP_STR + rcx], al
+    inc  rcx
+    jmp  .act_a
+.act_ad:
+    mov  r8, rcx                   # lenA
+    lea  r14, [r14 + rcx]
+    cmp  byte ptr [r14], '"'
+    jne  .a_nxt
+    inc  r14
+.act_ws:
+    mov  al, byte ptr [r14]
+    cmp  al, ' '
+    je   .act_wsp
+    cmp  al, ','
+    je   .act_wsp
+    jmp  .act_q2
+.act_wsp:
+    inc  r14
+    jmp  .act_ws
+.act_q2:
+    cmp  byte ptr [r14], '"'
+    jne  .a_nxt
+    inc  r14
+    xor  rcx, rcx
+.act_b:
+    mov  al, byte ptr [r14 + rcx]
+    cmp  al, '"'
+    je   .act_bd
+    test al, al
+    jz   .act_bd
+    cmp  rcx, 255
+    jge  .act_bd
+    mov  byte ptr [A64_TMP_STR + 256 + rcx], al
+    inc  rcx
+    jmp  .act_b
+.act_bd:
+    mov  r9, rcx                   # lenB
+    mov  r10, r8
+    cmp  r9, r10
+    jle  .act_mk
+    mov  r10, r9
+.act_mk:
+    test r10, r10
+    jnz  .act_pa
+    mov  r10, 1
+.act_pa:
+    mov  rcx, r8
+.act_pal:
+    cmp  rcx, r10
+    jge  .act_pb
+    mov  byte ptr [A64_TMP_STR + rcx], 0
+    inc  rcx
+    jmp  .act_pal
+.act_pb:
+    mov  rcx, r9
+.act_pbl:
+    cmp  rcx, r10
+    jge  .act_ro
+    mov  byte ptr [A64_TMP_STR + 256 + rcx], 0
+    inc  rcx
+    jmp  .act_pbl
+.act_ro:
+    push r8; push r9; push r10
+    lea  rdi, [A64_TMP_STR]
+    mov  rsi, r10
+    call a64_ro_bytes
+    push rax                       # offA
+    lea  rdi, [A64_TMP_STR + 256]
+    mov  rsi, qword ptr [rsp + 8]
+    call a64_ro_bytes
+    mov  r11, rax                  # offB
+    pop  rcx                       # offA
+    pop  r10                       # max_len
+    pop  r9                        # lenB
+    pop  r8                        # lenA
+    # movz w9, #(lenA ^ lenB)
+    mov  edi, r8d
+    xor  edi, r9d
+    and  edi, 0xffff
+    shl  edi, 5
+    or   edi, 0x52800009
+    push r10; push r11; push rcx
+    call a64_emit_u32
+    # movz x10, #max_len
+    mov  edi, dword ptr [rsp + 16]
+    and  edi, 0xffff
+    shl  edi, 5
+    or   edi, 0xd280000a
+    call a64_emit_u32
+    # adr x11, offA
+    mov  rax, qword ptr [A64_LEN]
+    mov  rdx, qword ptr [A64_PATCH_CNT]
+    shl  rdx, 4
+    mov  qword ptr [A64_PATCHES + rdx + 0], rax
+    pop  rcx
+    mov  qword ptr [A64_PATCHES + rdx + 8], rcx
+    inc  qword ptr [A64_PATCH_CNT]
+    mov  edi, 0x1000000b           # adr x11, .
+    call a64_emit_u32
+    # adr x12, offB
+    mov  rax, qword ptr [A64_LEN]
+    mov  rdx, qword ptr [A64_PATCH_CNT]
+    shl  rdx, 4
+    mov  qword ptr [A64_PATCHES + rdx + 0], rax
+    pop  r11
+    mov  qword ptr [A64_PATCHES + rdx + 8], r11
+    inc  qword ptr [A64_PATCH_CNT]
+    pop  r10
+    mov  edi, 0x1000000c           # adr x12, .
+    call a64_emit_u32
+    # Branchless 6-instruction AArch64 XOR/ORR loop:
+    mov  edi, 0x3840156d; call a64_emit_u32   # ldrb w13, [x11], #1
+    mov  edi, 0x3840158e; call a64_emit_u32   # ldrb w14, [x12], #1
+    mov  edi, 0x4a0e01ad; call a64_emit_u32   # eor  w13, w13, w14
+    mov  edi, 0x2a0d0129; call a64_emit_u32   # orr  w9,  w9,  w13
+    mov  edi, 0xf100054a; call a64_emit_u32   # subs x10, x10, #1
+    mov  edi, 0x54ffff61; call a64_emit_u32   # b.ne -20
+    # Convert w9==0 -> '1'/'0' + '\n', sys_write(1, sp, 2)
+    mov  edi, 0x7100013f; call a64_emit_u32   # cmp  w9, #0
+    mov  edi, 0x1a9f17ed; call a64_emit_u32   # cset w13, eq
+    mov  edi, 0x1100c1ad; call a64_emit_u32   # add  w13, w13, #'0'
+    mov  edi, 0x5280014e; call a64_emit_u32   # movz w14, #'\n'
+    mov  edi, 0xd10043ff; call a64_emit_u32   # sub  sp, sp, #16
+    mov  edi, 0x390003ed; call a64_emit_u32   # strb w13, [sp, #0]
+    mov  edi, 0x390007ee; call a64_emit_u32   # strb w14, [sp, #1]
+    mov  edi, 0xd2800020; call a64_emit_u32   # movz x0, #1
+    mov  edi, 0x910003e1; call a64_emit_u32   # mov  x1, sp
+    mov  edi, 0xd2800042; call a64_emit_u32   # movz x2, #2
+    mov  edi, 0xd2800808; call a64_emit_u32   # movz x8, #64 (SYS_WRITE)
+    mov  edi, 0xd4000001; call a64_emit_u32   # svc  #0
+    mov  edi, 0x910043ff; call a64_emit_u32   # add  sp, sp, #16
+    jmp  .a_nxt
+.a_pr_int:
+    mov  rdi, r14
     call a64_parse_int
     test rdx, rdx
     jz   .a_pr_name
@@ -652,7 +801,10 @@ compile_ax_to_arm64:
     and  r8d, 0x7ffff
     shl  r8d, 5
     or   eax, r8d
-    or   eax, 0x10000001
+    mov  r9d, dword ptr [A64_BIN + rcx]
+    and  r9d, 0x1f
+    or   eax, r9d
+    or   eax, 0x10000000
     mov  dword ptr [A64_BIN + rcx], eax
     inc  rbx
     jmp  .a_pl

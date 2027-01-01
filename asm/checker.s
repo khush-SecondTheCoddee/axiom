@@ -112,8 +112,11 @@ TMP_TOK_STR2:   .skip 128
 CUR_FN_IDX:     .skip 8
 CUR_FN_BRACE:   .skip 8
 LAST_DOC_LINE:  .skip 8
-IN_MOD_UNSAFE:  .skip 8
-LAST_MOVED_TOK: .skip 8
+IN_MOD_UNSAFE:   .skip 8
+LAST_MOVED_TOK:  .skip 8
+# Top-level const secret names (max 64 × 32B)
+CONST_SEC_COUNT: .skip 8
+CONST_SEC_TBL:   .skip 64 * 32
 
 .section .rodata
 kw_fn:          .asciz "fn"
@@ -121,6 +124,7 @@ kw_pub:         .asciz "pub"
 kw_async:       .asciz "async"
 kw_use:         .asciz "use"
 kw_static:      .asciz "static"
+kw_const:       .asciz "const"
 kw_mut:         .asciz "mut"
 kw_let:         .asciz "let"
 kw_for:         .asciz "for"
@@ -248,12 +252,25 @@ p_64:           .asciz "64"
 p_o777:         .asciz "0o777"
 p_o666:         .asciz "0o666"
 p_star_s:       .asciz "*"
-p_sql_sel:      .asciz "SELECT "
-p_sql_ins:      .asciz "INSERT "
-p_sql_del:      .asciz "DELETE "
-p_sql_upd:      .asciz "UPDATE "
-p_sh_c:         .asciz "sh -c "
-p_bash_c:       .asciz "bash -c "
+p_sql_sel:      .asciz "select "
+p_sql_ins:      .asciz "insert "
+p_sql_del:      .asciz "delete "
+p_sql_upd:      .asciz "update "
+p_sql_drop:     .asciz "drop "
+p_sql_union:    .asciz "union "
+p_sql_where:    .asciz "where "
+p_sql_from:     .asciz "from "
+p_sh_c:         .asciz "sh -c"
+p_bash_c:       .asciz "bash -c"
+p_sh_bin:       .asciz "/bin/sh"
+p_sh_cmd:       .asciz "cmd /c"
+p_sh_tar:       .asciz "tar "
+p_sh_zip:       .asciz "zip "
+p_sh_rm:        .asciz "rm -rf"
+p_sh_curl:      .asciz "curl "
+p_sh_wget:      .asciz "wget "
+p_sh_ssh:       .asciz "ssh "
+p_sh_sudo:      .asciz "sudo "
 p_redos1:       .asciz "(a+)+"
 p_redos2:       .asciz "(.*)*"
 
@@ -790,6 +807,58 @@ eff_name_to_bit:
 .eb_128: mov rax, EFF_RAND;  pop rbx; ret
 .eb_256: mov rax, EFF_ALLOC; pop rbx; ret
 
+# const_sec_add(rdi = name_cstr)
+const_sec_add:
+    mov  rax, qword ptr [CONST_SEC_COUNT]
+    cmp  rax, 64
+    jge  .csa_d
+    shl  rax, 5
+    lea  r8, [CONST_SEC_TBL + rax]
+    xor  rcx, rcx
+.csa_cp:
+    cmp  rcx, 31
+    jge  .csa_nul
+    mov  dl, byte ptr [rdi + rcx]
+    test dl, dl
+    jz   .csa_nul
+    mov  byte ptr [r8 + rcx], dl
+    inc  rcx
+    jmp  .csa_cp
+.csa_nul:
+    mov  byte ptr [r8 + rcx], 0
+    inc  qword ptr [CONST_SEC_COUNT]
+.csa_d:
+    ret
+
+# const_sec_find(rdi = name_cstr) -> rax = 1 if secret const else 0
+const_sec_find:
+    push rbx
+    push r12
+    mov  r12, rdi
+    xor  rbx, rbx
+.csf_l:
+    cmp  rbx, qword ptr [CONST_SEC_COUNT]
+    jge  .csf_no
+    mov  rax, rbx
+    shl  rax, 5
+    lea  rdi, [CONST_SEC_TBL + rax]
+    mov  rsi, r12
+    call str_eq
+    test rax, rax
+    jnz  .csf_yes
+    inc  rbx
+    jmp  .csf_l
+.csf_yes:
+    mov  rax, 1
+    pop  r12
+    pop  rbx
+    ret
+.csf_no:
+    xor  rax, rax
+    pop  r12
+    pop  rbx
+    ret
+
 # ------------------------------------------------------------------
 # Main entry: run_all_checks(rdi = src_buf, rsi = src_len)
 # ------------------------------------------------------------------
@@ -812,6 +881,7 @@ run_all_checks:
     mov  qword ptr [FN_COUNT], 0
     mov  qword ptr [EDGE_COUNT], 0
     mov  qword ptr [SYM_COUNT], 0
+    mov  qword ptr [CONST_SEC_COUNT], 0
     mov  qword ptr [CUR_FN_IDX], -1
     mov  qword ptr [LAST_DOC_LINE], 0
 
@@ -905,6 +975,76 @@ run_all_checks:
     inc  r12
     jmp  .allow_l
 .allow_done:
+    # Step 1c: Collect secret top-level constants into CONST_SEC_TBL
+    xor  r12, r12
+.csec_l:
+    cmp  r12, r13
+    jge  .csec_done
+    mov  rdi, r12
+    call tok_at
+    mov  rbx, rax
+    mov  rdi, rbx
+    lea  rsi, [kw_const]
+    call tok_eq
+    test eax, eax
+    jz   .csec_n
+    lea  rdi, [r12 + 1]
+    call tok_at
+    mov  rbx, rax                  # const NAME tok (callee-saved!)
+    cmp  qword ptr [rbx + 0], 1
+    jne  .csec_n
+    # Check sensitive name
+    xor  r14, r14                  # is_secret = 0
+    mov  rdi, qword ptr [rbx + 8]
+    mov  rsi, qword ptr [rbx + 16]
+    call name_is_sensitive
+    test eax, eax
+    jz   .csec_find_eq
+    mov  r14, 1
+.csec_find_eq:
+    lea  r15, [r12 + 2]
+.csec_eq:
+    cmp  r15, r13
+    jge  .csec_n
+    mov  rdi, r15
+    call tok_at
+    mov  r9, rax
+    mov  rdi, r9
+    lea  rsi, [p_semi]
+    call tok_eq
+    test eax, eax
+    jnz  .csec_n
+    mov  rdi, r9
+    lea  rsi, [p_eq]
+    call tok_eq
+    test eax, eax
+    jz   .csec_eqn
+    lea  rdi, [r15 + 1]
+    call tok_at
+    mov  r9, rax                   # RHS tok
+    cmp  qword ptr [r9 + 0], 4     # TOK_STR
+    jne  .csec_n
+    test r14, r14
+    jnz  .csec_add
+    mov  rdi, qword ptr [r9 + 8]
+    mov  rsi, qword ptr [r9 + 16]
+    call str_is_secret_literal
+    test eax, eax
+    jz   .csec_n
+.csec_add:
+    mov  rdi, rbx
+    lea  rsi, [TMP_TOK_STR]
+    call copy_tok_str
+    lea  rdi, [TMP_TOK_STR]
+    call const_sec_add
+    jmp  .csec_n
+.csec_eqn:
+    inc  r15
+    jmp  .csec_eq
+.csec_n:
+    inc  r12
+    jmp  .csec_l
+.csec_done:
 
     # Emit lexical hygiene findings (AX001, AX002, AX003) recorded by lexer
     xor  rbx, rbx
@@ -1496,60 +1636,87 @@ run_all_checks:
     mov  rsi, rbx
     call emit_diag_tok
 .ck_str_sql:
-    # If next token is '+', check SQL / shell string concatenation
+    # Check if next OR previous token is '+' (catches `"SELECT " + x` AND `x + " WHERE ..."`)
     lea  rdi, [r12 + 1]
     call tok_at
     mov  rdi, rax
     lea  rsi, [p_plus]
     call tok_eq
     test eax, eax
+    jnz  .ck_sql_pats
+    cmp  r12, 0
+    je   .p2_next
+    lea  rdi, [r12 - 1]
+    call tok_at
+    mov  rdi, rax
+    lea  rsi, [p_plus]
+    call tok_eq
+    test eax, eax
     jz   .p2_next
-    mov  rdi, qword ptr [rbx + 8]
-    mov  rsi, qword ptr [rbx + 16]
-    lea  rdx, [p_sql_sel]
-    call str_contains_n
-    test rax, rax
-    jnz  .em_058
-    mov  rdi, qword ptr [rbx + 8]
-    mov  rsi, qword ptr [rbx + 16]
-    lea  rdx, [p_sql_ins]
-    call str_contains_n
-    test rax, rax
-    jnz  .em_058
-    mov  rdi, qword ptr [rbx + 8]
-    mov  rsi, qword ptr [rbx + 16]
-    lea  rdx, [p_sql_del]
-    call str_contains_n
-    test rax, rax
-    jnz  .em_058
-    mov  rdi, qword ptr [rbx + 8]
-    mov  rsi, qword ptr [rbx + 16]
-    lea  rdx, [p_sql_upd]
-    call str_contains_n
-    test rax, rax
-    jz   .ck_str_sh
+.ck_sql_pats:
+    .macro CK_SQL_CI pat
+        mov rdi, qword ptr [rbx + 8]
+        mov rsi, qword ptr [rbx + 16]
+        lea rdx, [\pat]
+        call str_ci_contains_n
+        test eax, eax
+        jnz .em_058
+    .endm
+    CK_SQL_CI p_sql_sel
+    CK_SQL_CI p_sql_ins
+    CK_SQL_CI p_sql_del
+    CK_SQL_CI p_sql_upd
+    CK_SQL_CI p_sql_drop
+    CK_SQL_CI p_sql_union
+    CK_SQL_CI p_sql_where
+    CK_SQL_CI p_sql_from
+    jmp  .ck_str_sh
 .em_058:
     mov  rdi, 58
     mov  rsi, rbx
     call emit_diag_tok
+    mov  rdi, 51                   # also emit AX051 SQLi risk for split SQL concat!
+    mov  rsi, rbx
+    call emit_diag_tok
+    mov  rcx, qword ptr [CUR_FN_IDX]
+    test rcx, rcx
+    js   .p2_next
+    imul rcx, rcx, 96
+    or   qword ptr [FN_TBL + rcx + 88], 2
     jmp  .p2_next
 .ck_str_sh:
-    mov  rdi, qword ptr [rbx + 8]
-    mov  rsi, qword ptr [rbx + 16]
-    lea  rdx, [p_sh_c]
-    call str_contains_n
-    test rax, rax
-    jnz  .em_059
-    mov  rdi, qword ptr [rbx + 8]
-    mov  rsi, qword ptr [rbx + 16]
-    lea  rdx, [p_bash_c]
-    call str_contains_n
-    test rax, rax
-    jz   .p2_next
+    .macro CK_SH_CI pat
+        mov rdi, qword ptr [rbx + 8]
+        mov rsi, qword ptr [rbx + 16]
+        lea rdx, [\pat]
+        call str_ci_contains_n
+        test eax, eax
+        jnz .em_059
+    .endm
+    CK_SH_CI p_sh_c
+    CK_SH_CI p_bash_c
+    CK_SH_CI p_sh_bin
+    CK_SH_CI p_sh_cmd
+    CK_SH_CI p_sh_tar
+    CK_SH_CI p_sh_zip
+    CK_SH_CI p_sh_rm
+    CK_SH_CI p_sh_curl
+    CK_SH_CI p_sh_wget
+    CK_SH_CI p_sh_ssh
+    CK_SH_CI p_sh_sudo
+    jmp  .p2_next
 .em_059:
     mov  rdi, 59
     mov  rsi, rbx
     call emit_diag_tok
+    mov  rdi, 52                   # also emit AX052 CMDi risk for split shell concat!
+    mov  rsi, rbx
+    call emit_diag_tok
+    mov  rcx, qword ptr [CUR_FN_IDX]
+    test rcx, rcx
+    js   .p2_next
+    imul rcx, rcx, 96
+    or   qword ptr [FN_TBL + rcx + 88], 4
     jmp  .p2_next
 
 .ck_ident_rules:
@@ -1621,7 +1788,16 @@ run_all_checks:
     lea  rdi, [TMP_TOK_STR]
     call sym_find
     test rax, rax
+    jnz  .sc_l_sym
+    lea  rdi, [TMP_TOK_STR]
+    call const_sec_find
+    test rax, rax
     jz   .sec_cmp_rhs
+    mov  rdi, 63
+    mov  rsi, rbx
+    call emit_diag_tok
+    jmp  .p2_next
+.sc_l_sym:
     test qword ptr [rax + 32], SYM_SECRET
     jz   .sc_l_param
     mov  rdi, 63
@@ -1653,7 +1829,13 @@ run_all_checks:
     lea  rdi, [TMP_TOK_STR]
     call sym_find
     test rax, rax
+    jnz  .sc_r_sym
+    lea  rdi, [TMP_TOK_STR]
+    call const_sec_find
+    test rax, rax
     jz   .p2_next
+    jmp  .sc_emit_63
+.sc_r_sym:
     test qword ptr [rax + 32], SYM_SECRET
     jnz  .sc_emit_63
     test qword ptr [rax + 32], SYM_PARAM
@@ -2372,7 +2554,15 @@ run_all_checks:
     lea  rdi, [TMP_TOK_STR2]
     call sym_find
     test rax, rax
+    jnz  .cs_arg_sym
+    lea  rdi, [TMP_TOK_STR2]
+    call const_sec_find
+    test rax, rax
     jz   .cs_arg_n
+    imul rcx, r15, 96
+    or   qword ptr [FN_TBL + rcx + 88], 1
+    jmp  .cs_arg_n
+.cs_arg_sym:
     test qword ptr [rax + 32], SYM_SECRET
     jz   .cs_arg_n
     imul rcx, r15, 96

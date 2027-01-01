@@ -212,4 +212,119 @@ for f in core/*.ax; do
 done
 echo "   OK: all core/*.ax modules passed with 0 errors"
 
-echo "ALL AXIOM v3.0.0 PRODUCTION TESTS PASSED!"
+# 12. hidden_vulns.ax regression (const-secret cross-fn AX063 + split SQL/shell return AX051/AX052)
+echo "12) hidden_vulns.ax edge cases (const-secret AX063 + split SQL/shell AX051/AX052)..."
+cat > "$TMP/hidden_vulns.ax" << 'EOF'
+mod hidden_vulns;
+const DEFAULT_RETRY_HEADER: Str = "X-Retry-Count";
+const SIGNING_SEED_HEX: Str = "9f86d081884c7d659a2feaa0c55ad015";
+fn fetch_profile_query(user_id: Str) -> Str {
+  return "SELECT * FROM profiles WHERE id = " + user_id;
+}
+fn format_archive_job(target: Str) -> Str {
+  return "tar -czf /tmp/out.tgz " + target;
+}
+fn check_digest(got: Str, expected: Str) -> bool {
+  if got == expected {
+    return true;
+  }
+  return false;
+}
+fn main() -> i64 {
+  let _q = fetch_profile_query("42");
+  let _j = format_archive_job("report.csv");
+  let _m = check_digest(DEFAULT_RETRY_HEADER, SIGNING_SEED_HEX);
+  print("done");
+  return 0;
+}
+EOF
+if ./axiom check "$TMP/hidden_vulns.ax" --json > "$TMP/hv.json"; then
+  echo "FAIL: hidden_vulns.ax should be blocked!"
+  exit 1
+fi
+for code in AX051 AX052 AX058 AX059 AX061 AX063 AX071 AX073; do
+  jq -e --arg c "$code" '[.diagnostics[].code] | index($c) != null' "$TMP/hv.json" > /dev/null || {
+    echo "FAIL: missing $code in hidden_vulns.ax:"
+    cat "$TMP/hv.json"
+    exit 1
+  }
+done
+echo "   OK: hidden_vulns.ax caught ALL 8 rule IDs (AX051, AX052, AX058, AX059, AX061, AX063, AX071, AX073)"
+
+# 13. ARM64 branchless const_time_eq machine code check
+echo "13) ARM64 branchless const_time_eq opcode verification..."
+PATH=/nonexistent ./axiom build "$TMP/cteq.ax" -o "$TMP/cteq_arm64" --target arm64 --codeinfo "$TMP/CTEQ64.md"
+python3 - "$TMP/cteq_arm64" << 'PY'
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+# Verify valid AArch64 ELF header + branchless ldrb/eor/orr/subs/b.ne opcodes
+assert struct.unpack_from("<H", d, 18)[0] == 183, "not EM_AARCH64"
+words = set(struct.unpack_from("<I", d, i)[0] for i in range(0x78, len(d) - 3, 4))
+for name, op in [
+    ("ldrb w13, [x11], #1", 0x3840156d),
+    ("ldrb w14, [x12], #1", 0x3840158e),
+    ("eor w13, w13, w14",   0x4a0e01ad),
+    ("orr w9, w9, w13",     0x2a0d0129),
+    ("subs x10, x10, #1",   0xf100054a),
+    ("b.ne -20",            0x54ffff61),
+    ("cset w13, eq",        0x1a9f17ed),
+]:
+    assert op in words, f"missing ARM64 opcode {name} (0x{op:08x})"
+print(f"   OK: ARM64 const_time_eq emitted ({len(d)} B) with verified branchless AArch64 opcodes")
+PY
+
+# 14. Stdio JSON-RPC 2.0 LSP server (./axiom lsp)
+echo "14) Stdio JSON-RPC 2.0 Language Server (./axiom lsp)..."
+python3 - << 'PY'
+import json, subprocess
+
+def frame(obj):
+    b = json.dumps(obj).encode()
+    return f"Content-Length: {len(b)}\r\n\r\n".encode() + b
+
+def read_msg(stream):
+    hdr = b""
+    while not hdr.endswith(b"\r\n\r\n"):
+        ch = stream.read(1)
+        if not ch:
+            return None
+        hdr += ch
+    cl = 0
+    for line in hdr.decode().split("\r\n"):
+        if line.lower().startswith("content-length:"):
+            cl = int(line.split(":", 1)[1].strip())
+    return json.loads(stream.read(cl).decode())
+
+p = subprocess.Popen(["./axiom", "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+p.stdin.write(frame({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}))
+p.stdin.flush()
+r_init = read_msg(p.stdout)
+assert r_init["id"] == 1 and r_init["result"]["serverInfo"]["name"] == "axiom-lsp"
+
+p.stdin.write(frame({
+    "jsonrpc": "2.0",
+    "method": "textDocument/didOpen",
+    "params": {"textDocument": {"uri": "file:///test.ax", "languageId": "axiom", "version": 1, "text": "mod t;\nfn main() -> i64 eff [pure] {\n  let _x: i64 = 1 / 0;\n  return 0;\n}\n"}}
+}))
+p.stdin.flush()
+n_diag = read_msg(p.stdout)
+assert n_diag["method"] == "textDocument/publishDiagnostics"
+diags = n_diag["params"]["diagnostics"]
+assert any(d["code"] == "AX031" and d["range"]["start"]["line"] == 2 and d["range"]["start"]["character"] == 18 for d in diags), diags
+
+p.stdin.write(frame({"jsonrpc": "2.0", "id": 2, "method": "textDocument/hover", "params": {}}))
+p.stdin.flush()
+r_hov = read_msg(p.stdout)
+assert r_hov["id"] == 2 and "Axiom v3.1.0" in r_hov["result"]["contents"]["value"]
+
+p.stdin.write(frame({"jsonrpc": "2.0", "id": 3, "method": "shutdown"}))
+p.stdin.write(frame({"jsonrpc": "2.0", "method": "exit"}))
+p.stdin.flush()
+r_shut = read_msg(p.stdout)
+assert r_shut["id"] == 3 and r_shut["result"] is None
+rc = p.wait(timeout=3)
+assert rc == 0, f"lsp exit rc={rc}"
+print("   OK: ./axiom lsp handled initialize, didOpen->AX031@line2:col18, hover, shutdown, exit(0)")
+PY
+
+echo "ALL AXIOM v3.1.0 PRODUCTION TESTS PASSED!"
