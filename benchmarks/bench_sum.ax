@@ -1,0 +1,15 @@
+mod bench_sum;
+
+const LIMIT: i64 = 20000000;
+const MIX_MUL: i64 = 31;
+const MIX_MOD: i64 = 97;
+
+/// Computes a deterministic 20M-iteration integer mix loop in pure x86-64 machine code.
+fn main() -> i64 eff [io.write] {
+  let mut acc: i64 = 0;
+  for i in 1..LIMIT {
+    acc = acc + ((i * MIX_MUL) % MIX_MOD);
+  }
+  print(acc);
+  return 0;
+}

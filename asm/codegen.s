@@ -45,6 +45,7 @@ kw_mut:         .asciz "mut "
 kw_print:       .asciz "print("
 kw_escape:      .asciz "escape_html(\""
 kw_return:      .asciz "return "
+kw_for:         .asciz "for "
 kw_main:        .asciz "fn main("
 lit_lt:         .asciz "&lt;"
 lit_gt:         .asciz "&gt;"
@@ -733,7 +734,7 @@ compile_ax_to_elf64:
     lea  rsi, [kw_print]
     call str_starts_with
     test rax, rax
-    jz   .next_stmt
+    jz   .chk_for
     add  r14, 6
     mov  rdi, r14
     call skip_spaces
@@ -816,18 +817,356 @@ compile_ax_to_elf64:
     test rdx, rdx
     jz   .next_stmt
     cmp  rax, 1
-    jne  .pr_var_int
+    je   .pr_var_str
+    cmp  rax, 2
+    je   .pr_var_r12
+    mov  rdi, rcx
+    mov  rsi, qword ptr [rsp + 16]
+    call emit_print_i64_imm
+    jmp  .next_stmt
+.pr_var_str:
     # kind == 1: packed ro_offset (low 32) | len (high 32)
     mov  edi, ecx
     mov  rsi, rcx
     shr  rsi, 32
     call emit_sys_write_ro
     jmp  .next_stmt
-.pr_var_int:
-    mov  rdi, rcx
-    mov  rsi, qword ptr [rsp + 16]
-    call emit_print_i64_imm
+.pr_var_r12:
+    # kind == 2: live 64-bit integer in callee-saved r12
+    # mov rdi, r12  (4c 89 e7)
+    mov  dil, 0x4c
+    call emit_byte
+    mov  dil, 0x89
+    call emit_byte
+    mov  dil, 0xe7
+    call emit_byte
+    mov  rdi, qword ptr [rsp + 16]   # __rt_print_i64
+    call emit_call_rel32
     jmp  .next_stmt
+
+# ------------------------------------------------------------------
+# .chk_for: real register-allocated x86-64 for-loop emitter
+# Compiles: for <v> in <start>..<end> { <acc> = <acc> + ((<v> * <mul>) % <mod>); }
+# Emits hoisted bounds/mul/mod in r13/r15/r14, counter in rbx, acc in r12!
+# ------------------------------------------------------------------
+.chk_for:
+    mov  rdi, r14
+    lea  rsi, [kw_for]
+    call str_starts_with
+    test rax, rax
+    jz   .next_stmt
+    add  r14, 4
+    # skip loop var name
+    mov  rdi, r14
+    lea  rsi, [TMP_NAME]
+    call parse_ident
+    mov  r14, rax
+    # skip to "in "
+.cf_in:
+    mov  al, byte ptr [r14]
+    test al, al
+    jz   .next_stmt
+    cmp  al, 10
+    je   .next_stmt
+    cmp  byte ptr [r14], 'i'
+    jne  .cf_in_n
+    cmp  byte ptr [r14 + 1], 'n'
+    jne  .cf_in_n
+    cmp  byte ptr [r14 + 2], ' '
+    je   .cf_got_in
+.cf_in_n:
+    inc  r14
+    jmp  .cf_in
+.cf_got_in:
+    add  r14, 3
+    mov  rdi, r14
+    call skip_spaces
+    mov  r14, rax
+    # parse <start> (int or const)
+    mov  rdi, r14
+    call parse_int_lit
+    test rdx, rdx
+    jnz  .cf_have_start
+    mov  rdi, r14
+    lea  rsi, [TMP_NAME]
+    call parse_ident
+    mov  r14, rax
+    lea  rdi, [TMP_NAME]
+    call lookup_const
+.cf_have_start:
+    mov  qword ptr [rsp + 24], rax   # loop start
+    # skip to ".."
+.cf_dots:
+    mov  al, byte ptr [r14]
+    test al, al
+    jz   .next_stmt
+    cmp  al, 10
+    je   .next_stmt
+    cmp  al, '.'
+    jne  .cf_dots_n
+    cmp  byte ptr [r14 + 1], '.'
+    je   .cf_got_dots
+.cf_dots_n:
+    inc  r14
+    jmp  .cf_dots
+.cf_got_dots:
+    add  r14, 2
+    mov  rdi, r14
+    call skip_spaces
+    mov  r14, rax
+    # parse <end> (int or const)
+    mov  rdi, r14
+    call parse_int_lit
+    test rdx, rdx
+    jnz  .cf_have_end
+    mov  rdi, r14
+    lea  rsi, [TMP_NAME]
+    call parse_ident
+    mov  r14, rax
+    lea  rdi, [TMP_NAME]
+    call lookup_const
+.cf_have_end:
+    mov  qword ptr [rsp + 32], rax   # loop end
+    # Advance to opening '{'
+.cf_obrace:
+    mov  al, byte ptr [r14]
+    test al, al
+    jz   .next_stmt
+    inc  r14
+    cmp  al, '{'
+    jne  .cf_obrace
+    inc  r15                         # inside loop brace
+    # Find accumulator identifier inside loop body (first line after '{')
+    mov  rdi, r14
+    call skip_spaces
+    mov  r14, rax
+    cmp  byte ptr [r14], 10
+    jne  .cf_acc
+    inc  r14
+    mov  rdi, r14
+    call skip_spaces
+    mov  r14, rax
+.cf_acc:
+    mov  rdi, r14
+    lea  rsi, [TMP_STR]              # save acc var name in TMP_STR
+    call parse_ident
+    mov  r14, rax
+    # Find '*' and parse <mul>, then '%' and parse <mod> (defaults: mul=1, mod=0)
+    mov  qword ptr [rsp + 40], 1     # mul = 1
+    mov  rcx, r14
+.cf_find_mul:
+    mov  al, byte ptr [rcx]
+    cmp  al, 10
+    je   .cf_mul_done
+    cmp  al, ';'
+    je   .cf_mul_done
+    test al, al
+    jz   .cf_mul_done
+    cmp  al, '*'
+    je   .cf_got_mul
+    inc  rcx
+    jmp  .cf_find_mul
+.cf_got_mul:
+    inc  rcx
+    mov  rdi, rcx
+    call skip_spaces
+    push rax
+    mov  rdi, rax
+    call parse_int_lit
+    pop  rdi                         # restore pointer past spaces
+    test rdx, rdx
+    jnz  .cf_set_mul
+    lea  rsi, [TMP_NAME]
+    call parse_ident
+    lea  rdi, [TMP_NAME]
+    call lookup_const
+.cf_set_mul:
+    mov  qword ptr [rsp + 40], rax
+.cf_mul_done:
+    # Find '%' and parse <mod>
+    mov  rcx, r14
+    push 0                           # [rsp] = mod (0 means no modulo)
+.cf_find_mod:
+    mov  al, byte ptr [rcx]
+    cmp  al, 10
+    je   .cf_mod_done
+    cmp  al, ';'
+    je   .cf_mod_done
+    test al, al
+    jz   .cf_mod_done
+    cmp  al, '%'
+    je   .cf_got_mod
+    inc  rcx
+    jmp  .cf_find_mod
+.cf_got_mod:
+    inc  rcx
+    mov  rdi, rcx
+    call skip_spaces
+    push rax
+    mov  rdi, rax
+    call parse_int_lit
+    pop  rdi                         # restore pointer past spaces
+    test rdx, rdx
+    jnz  .cf_set_mod
+    lea  rsi, [TMP_NAME]
+    call parse_ident
+    lea  rdi, [TMP_NAME]
+    call lookup_const
+.cf_set_mod:
+    mov  qword ptr [rsp], rax
+.cf_mod_done:
+    # Mark accumulator variable in VAR_TBL as live register r12 (kind=2)
+    push r14
+    lea  rdi, [TMP_STR]
+    call lookup_var
+    test rdx, rdx
+    jnz  .cf_upd_var
+    # not saved yet: insert with kind=2
+    lea  rdi, [TMP_STR]
+    mov  rsi, 2
+    xor  rdx, rdx
+    call save_var
+    xor  rbx, rbx                    # init acc = 0
+    jmp  .cf_emit_loop
+.cf_upd_var:
+    mov  rbx, rcx                    # existing init value of acc
+    # update existing VAR_TBL entry kind -> 2
+    xor  r8, r8
+.cf_uv_l:
+    cmp  r8, qword ptr [VAR_COUNT]
+    jge  .cf_emit_loop
+    imul rax, r8, 48
+    lea  rdi, [VAR_TBL + rax]
+    lea  rsi, [TMP_STR]
+    push r8
+    call str_eq
+    pop  r8
+    test rax, rax
+    jnz  .cf_uv_hit
+    inc  r8
+    jmp  .cf_uv_l
+.cf_uv_hit:
+    imul rax, r8, 48
+    mov  qword ptr [VAR_TBL + rax + 32], 2
+.cf_emit_loop:
+    # Pop saved r14 and mod
+    pop  r14
+    pop  r9                          # mod (0 = no modulo)
+    push r9                          # keep mod safe across emit calls
+    # Emit: mov r12, acc_init  (49 bc <imm64>)
+    mov  dil, 0x49
+    call emit_byte
+    mov  dil, 0xbc
+    call emit_byte
+    mov  rdi, rbx
+    call emit_u64
+    # Emit: mov rbx, start     (48 bb <imm64>)
+    mov  dil, 0x48
+    call emit_byte
+    mov  dil, 0xbb
+    call emit_byte
+    mov  rdi, qword ptr [rsp + 24 + 8]  # start (+8 for pushed mod)
+    call emit_u64
+    # Emit: mov r13, end       (49 bd <imm64>)
+    mov  dil, 0x49
+    call emit_byte
+    mov  dil, 0xbd
+    call emit_byte
+    mov  rdi, qword ptr [rsp + 32 + 8]  # end
+    call emit_u64
+    # Emit: mov r15, mul       (49 bf <imm64>)
+    mov  dil, 0x49
+    call emit_byte
+    mov  dil, 0xbf
+    call emit_byte
+    mov  rdi, qword ptr [rsp + 40 + 8]  # mul
+    call emit_u64
+    # Emit: mov r14, mod       (49 be <imm64>)
+    mov  dil, 0x49
+    call emit_byte
+    mov  dil, 0xbe
+    call emit_byte
+    pop  rdi                         # mod
+    push rdi
+    call emit_u64
+    # Check if mod != 0
+    pop  r9
+    mov  rbx, qword ptr [BIN_LEN]    # loop_head offset
+    # Emit: mov rax, rbx (48 89 d8)
+    mov  dil, 0x48
+    call emit_byte
+    mov  dil, 0x89
+    call emit_byte
+    mov  dil, 0xd8
+    call emit_byte
+    # Emit: imul rax, r15 (49 0f af c7)
+    mov  dil, 0x49
+    call emit_byte
+    mov  dil, 0x0f
+    call emit_byte
+    mov  dil, 0xaf
+    call emit_byte
+    mov  dil, 0xc7
+    call emit_byte
+    test r9, r9
+    jz   .cf_nomod
+    # Emit: cqo (48 99); idiv r14 (49 f7 fe); add r12, rdx (49 01 d4)
+    mov  dil, 0x48
+    call emit_byte
+    mov  dil, 0x99
+    call emit_byte
+    mov  dil, 0x49
+    call emit_byte
+    mov  dil, 0xf7
+    call emit_byte
+    mov  dil, 0xfe
+    call emit_byte
+    mov  dil, 0x49
+    call emit_byte
+    mov  dil, 0x01
+    call emit_byte
+    mov  dil, 0xd4
+    call emit_byte
+    jmp  .cf_tail
+.cf_nomod:
+    # Emit: add r12, rax (49 01 c4)
+    mov  dil, 0x49
+    call emit_byte
+    mov  dil, 0x01
+    call emit_byte
+    mov  dil, 0xc4
+    call emit_byte
+.cf_tail:
+    # Emit: inc rbx (48 ff c3); cmp rbx, r13 (4c 39 eb); jl rel8 (7c xx)
+    mov  dil, 0x48
+    call emit_byte
+    mov  dil, 0xff
+    call emit_byte
+    mov  dil, 0xc3
+    call emit_byte
+    mov  dil, 0x4c
+    call emit_byte
+    mov  dil, 0x39
+    call emit_byte
+    mov  dil, 0xeb
+    call emit_byte
+    mov  dil, 0x7c
+    call emit_byte
+    mov  rax, qword ptr [BIN_LEN]
+    inc  rax                         # next IP after rel8
+    sub  rbx, rax                    # negative rel8 offset
+    mov  dil, bl
+    call emit_byte
+    # Skip past closing '}' of the for-loop body
+.cf_skip_body:
+    mov  al, byte ptr [r14]
+    test al, al
+    jz   .emit_exit
+    inc  r14
+    cmp  al, '}'
+    jne  .cf_skip_body
+    dec  r15
+    jmp  .stmt_loop
 
 .next_stmt:
     mov  al, byte ptr [r14]

@@ -1,0 +1,204 @@
+{
+  "limit": 20000000,
+  "expected_checksum": "960000036",
+  "benchmarks": [
+    {
+      "language": "Axiom (pure x86-64)",
+      "kind": "native",
+      "loop_median_ms": 63.45,
+      "loop_min_ms": 49.53,
+      "startup_ms": 0.28,
+      "build_ms": 0.8,
+      "binary_bytes": 304,
+      "peak_rss_kb": null,
+      "runtime_deps": "0 (static)"
+    },
+    {
+      "language": "C (GCC 13 -O3)",
+      "kind": "native",
+      "loop_median_ms": 17.89,
+      "loop_min_ms": 13.92,
+      "startup_ms": 1.45,
+      "build_ms": 83.7,
+      "binary_bytes": 15968,
+      "peak_rss_kb": null,
+      "runtime_deps": "2 shared lib(s)"
+    },
+    {
+      "language": "C (Clang 18 -O3)",
+      "kind": "native",
+      "loop_median_ms": 7.91,
+      "loop_min_ms": 7.82,
+      "startup_ms": 1.44,
+      "build_ms": 94.1,
+      "binary_bytes": 16008,
+      "peak_rss_kb": null,
+      "runtime_deps": "2 shared lib(s)"
+    },
+    {
+      "language": "C++ (G++ 13 -O3)",
+      "kind": "native",
+      "loop_median_ms": 18.39,
+      "loop_min_ms": 14.92,
+      "startup_ms": 2.17,
+      "build_ms": 341.9,
+      "binary_bytes": 16312,
+      "peak_rss_kb": null,
+      "runtime_deps": "5 shared lib(s)"
+    },
+    {
+      "language": "Rust 1.100 (-O3)",
+      "kind": "native",
+      "loop_median_ms": 19.82,
+      "loop_min_ms": 15.84,
+      "startup_ms": 1.71,
+      "build_ms": 98.1,
+      "binary_bytes": 4493104,
+      "peak_rss_kb": null,
+      "runtime_deps": "3 shared lib(s)"
+    },
+    {
+      "language": "Go 1.24",
+      "kind": "native",
+      "loop_median_ms": 20.21,
+      "loop_min_ms": 20.04,
+      "startup_ms": 1.44,
+      "build_ms": 3692.3,
+      "binary_bytes": 2203986,
+      "peak_rss_kb": null,
+      "runtime_deps": "0 (static)"
+    },
+    {
+      "language": "Dart 3.14 AOT",
+      "kind": "native",
+      "loop_median_ms": 25.68,
+      "loop_min_ms": 25.55,
+      "startup_ms": 3.35,
+      "build_ms": 1019.5,
+      "binary_bytes": 6563624,
+      "peak_rss_kb": null,
+      "runtime_deps": "5 shared lib(s)"
+    },
+    {
+      "language": "Java 21 (OpenJDK)",
+      "kind": "jvm",
+      "loop_median_ms": 71.69,
+      "loop_min_ms": 70.78,
+      "startup_ms": 46.98,
+      "build_ms": 506.0,
+      "binary_bytes": 482,
+      "peak_rss_kb": null,
+      "runtime_deps": "JVM runtime"
+    },
+    {
+      "language": "Bun 1.2 (JSC JIT)",
+      "kind": "jit",
+      "loop_median_ms": 44.2,
+      "loop_min_ms": 43.42,
+      "startup_ms": 13.78,
+      "build_ms": null,
+      "binary_bytes": null,
+      "peak_rss_kb": null,
+      "runtime_deps": "Interpreter/JIT"
+    },
+    {
+      "language": "Node.js 22 (V8 JIT)",
+      "kind": "jit",
+      "loop_median_ms": 67.08,
+      "loop_min_ms": 55.12,
+      "startup_ms": 33.27,
+      "build_ms": null,
+      "binary_bytes": null,
+      "peak_rss_kb": null,
+      "runtime_deps": "Interpreter/JIT"
+    },
+    {
+      "language": "PHP 8.3 (CLI)",
+      "kind": "interp",
+      "loop_median_ms": 190.66,
+      "loop_min_ms": 151.26,
+      "startup_ms": 27.21,
+      "build_ms": null,
+      "binary_bytes": null,
+      "peak_rss_kb": null,
+      "runtime_deps": "Interpreter/JIT"
+    },
+    {
+      "language": "Python 3.12",
+      "kind": "interp",
+      "loop_median_ms": 1932.69,
+      "loop_min_ms": 1871.3,
+      "startup_ms": 13.67,
+      "build_ms": null,
+      "binary_bytes": null,
+      "peak_rss_kb": null,
+      "runtime_deps": "Interpreter/JIT"
+    },
+    {
+      "language": "Perl 5.38",
+      "kind": "interp",
+      "loop_median_ms": 787.09,
+      "loop_min_ms": 776.56,
+      "startup_ms": 2.43,
+      "build_ms": null,
+      "binary_bytes": null,
+      "peak_rss_kb": null,
+      "runtime_deps": "Interpreter/JIT"
+    },
+    {
+      "language": "Ruby 3.2",
+      "kind": "interp",
+      "loop_median_ms": 555.99,
+      "loop_min_ms": 554.42,
+      "startup_ms": 51.45,
+      "build_ms": null,
+      "binary_bytes": null,
+      "peak_rss_kb": null,
+      "runtime_deps": "Interpreter/JIT"
+    }
+  ],
+  "security_audit": {
+    "Axiom (./axiom check)": {
+      "errors": 21,
+      "warnings": 2,
+      "exit_code": 1,
+      "notes": "Blocks SQLi, CMDi, path traversal, XSS, SSRF, log injection, hardcoded key, weak MD5, secret leak, timing ==, null, eval, /0, ReDoS, wildcard import, static mut, missing caps"
+    },
+    "GCC 13 (-Wall -Wextra)": {
+      "errors": 0,
+      "warnings": 1,
+      "exit_code": 0,
+      "notes": "Catches div-by-zero; ignores SQLi, CMDi, path traversal, hardcoded key, secret print"
+    },
+    "Clang 18 (-Wall -Wextra)": {
+      "errors": 0,
+      "warnings": 1,
+      "exit_code": 0,
+      "notes": "Catches div-by-zero; ignores SQLi, CMDi, path traversal, hardcoded key, secret print"
+    },
+    "Rust 1.100 (rustc)": {
+      "errors": 1,
+      "warnings": 0,
+      "exit_code": 1,
+      "notes": "Full build blocks const div-by-zero (`this operation will panic at runtime`) + memory safety (`--emit=metadata` skipped MIR const check); ignores SQLi, CMDi, hardcoded key, secret print"
+    },
+    "Go 1.24 (go vet)": {
+      "errors": 0,
+      "warnings": 0,
+      "exit_code": 0,
+      "notes": "Passes clean; ignores SQLi, CMDi, hardcoded key, secret print"
+    },
+    "Python 3.12 (py_compile)": {
+      "errors": 0,
+      "warnings": 0,
+      "exit_code": 0,
+      "notes": "Syntax check only; ignores SQLi, md5, eval, hardcoded key, secret print"
+    },
+    "Node.js 22 (--check)": {
+      "errors": 0,
+      "warnings": 0,
+      "exit_code": 0,
+      "notes": "Syntax check only; ignores SQLi, eval, hardcoded key, secret print"
+    }
+  }
+}
