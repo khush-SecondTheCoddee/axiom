@@ -152,6 +152,18 @@ done
 PATH=/nonexistent ./axiom build examples/axfm_gui.ax -o "$TMP/axfm_gui" --codeinfo "$TMP/axfm.md" > /dev/null
 PATH=/nonexistent ./axiom build examples/axfm_gui.ax -o "$TMP/axfm_a64" --target arm64 --codeinfo "$TMP/axfm_a64.md" > /dev/null
 file "$TMP/axfm_a64" | grep -q "ARM aarch64"
+A64_OK=$(python3 - "$TMP/axfm_a64" << 'PY'
+import struct, sys
+b = open(sys.argv[1], "rb").read()
+assert len(b) > 4096, f"ARM64 binary too small: {len(b)} bytes (expected >4KB)"
+assert struct.unpack_from("<H", b, 18)[0] == 183, "not EM_AARCH64"
+assert struct.unpack_from("<I", b, 68)[0] == 5, "PT_LOAD not strict R E (W^X)"
+words = set(struct.unpack_from("<I", b, i)[0] for i in range(0x78, len(b) - 3, 4))
+for op in (0xd28007e8, 0xd2800808, 0xd2801ae8, 0xd2801bc8, 0xd2800ba8, 0xd4000001):
+    assert op in words, f"missing AArch64 opcode 0x{op:08x}"
+print(f"OK:{len(b)}")
+PY
+)
 LOAD_RWE=$(readelf -l "$TMP/axfm_gui" | grep -A1 "LOAD" | grep -c "R E" || true)
 PIPE_OK=$(python3 - "$TMP/axfm_gui" << 'PY'
 import subprocess, hashlib, struct, sys
@@ -164,10 +176,10 @@ assert struct.unpack_from("<I", frames[3], (700*480+4)*4)[0] == 0xfff6f8fa
 print("OK")
 PY
 )
-if [ "$ALL_OK" = "1" ] && [ "$PIPE_OK" = "OK" ] && [ "$LOAD_RWE" -ge 1 ]; then
-  ok "All 7 std/ui*.ax + axfm_gui.ax pass 120 checks, 4x1536000B pipe + touch + arm64 + strict W^X (R E)"
+if [ "$ALL_OK" = "1" ] && [ "$PIPE_OK" = "OK" ] && [[ "$A64_OK" == OK:* ]] && [ "$LOAD_RWE" -ge 1 ]; then
+  ok "All 7 std/ui*.ax + axfm_gui.ax pass 120 checks, 4x1536000B pipe + touch + ARM64 ($A64_OK, real syscalls) + W^X"
 else
-  fail "Security gate / axfm_gui.ax pipe check failed (ALL_OK=$ALL_OK, PIPE_OK=$PIPE_OK, LOAD_RWE=$LOAD_RWE)"
+  fail "Security gate / axfm_gui.ax check failed (ALL_OK=$ALL_OK, PIPE_OK=$PIPE_OK, A64_OK=$A64_OK, LOAD_RWE=$LOAD_RWE)"
 fi
 
 echo "=== v8.0.0 Summary: $PASS passed, $FAIL failed ==="

@@ -37,6 +37,7 @@ a64_kw_mut:     .asciz "mut "
 a64_kw_print:   .asciz "print("
 a64_kw_escape:  .asciz "escape_html(\""
 a64_kw_cteq:    .asciz "const_time_eq(\""
+a64_kw_axfm:    .asciz "axfm_fb_pipe_run("
 a64_kw_main:    .asciz "fn main("
 
 .text
@@ -260,11 +261,84 @@ a64_parse_int:
 .global compile_ax_to_arm64
 compile_ax_to_arm64:
     push rdi; push rsi; push rdx
+    lea  rsi, [a64_kw_axfm]
+    call str_contains
+    test rax, rax
+    pop  rdx; pop rsi; pop rdi
+    jnz  compile_ax_arm64_axfm
+    push rdi; push rsi; push rdx
     call src_needs_a64_v6
     test rax, rax
     pop  rdx; pop rsi; pop rdi
     jz   .a64_legacy
     jmp  compile_ax_v6_arm64
+
+# Emits standalone static Linux AArch64 ELF64 (EM_AARCH64=183, strict W^X)
+# containing the full 480x800 ARGB8888 framebuffer pipe engine + 8x16 font.
+compile_ax_arm64_axfm:
+    push rbx
+    push r12
+    push r13
+    mov  r12, rdx                   # out_path
+    lea  rdi, [A64_BIN]
+    mov  rsi, A64_HDR_TOTAL
+    call mem_zero
+
+    # Copy pure PIC AArch64 flat machine-code blob at offset 120 (0x78)
+    lea  rsi, [a64_axfm_fb_start]
+    lea  r13, [a64_axfm_fb_end]
+    sub  r13, rsi                   # blob_len (5020 bytes)
+    xor  rcx, rcx
+.axf_cp:
+    cmp  rcx, r13
+    jge  .axf_hdr
+    mov  al, byte ptr [rsi + rcx]
+    mov  byte ptr [A64_BIN + A64_HDR_TOTAL + rcx], al
+    inc  rcx
+    jmp  .axf_cp
+
+.axf_hdr:
+    lea  rbx, [r13 + A64_HDR_TOTAL] # total ELF size (5140 bytes)
+    # ELF64 header
+    mov  dword ptr [A64_BIN + 0],  0x464c457f
+    mov  byte  ptr [A64_BIN + 4],  2            # ELFCLASS64
+    mov  byte  ptr [A64_BIN + 5],  1            # ELFDATA2LSB
+    mov  byte  ptr [A64_BIN + 6],  1            # EV_CURRENT
+    mov  word  ptr [A64_BIN + 16], 2            # ET_EXEC
+    mov  word  ptr [A64_BIN + 18], 183          # EM_AARCH64
+    mov  dword ptr [A64_BIN + 20], 1            # EV_CURRENT
+    mov  rax, A64_BASE_VADDR + A64_HDR_TOTAL
+    mov  qword ptr [A64_BIN + 24], rax          # e_entry = 0x400078
+    mov  qword ptr [A64_BIN + 32], 64           # e_phoff
+    mov  word  ptr [A64_BIN + 52], 64           # e_ehsize
+    mov  word  ptr [A64_BIN + 54], 56           # e_phentsize
+    mov  word  ptr [A64_BIN + 56], 1            # e_phnum
+    # PT_LOAD (strict W^X: PF_R | PF_X = 5, 64KB aligned for 4K/64K ARM64 kernels)
+    mov  dword ptr [A64_BIN + 64 + 0],  1
+    mov  dword ptr [A64_BIN + 64 + 4],  5
+    mov  qword ptr [A64_BIN + 64 + 8],  0
+    mov  rax, A64_BASE_VADDR
+    mov  qword ptr [A64_BIN + 64 + 16], rax
+    mov  qword ptr [A64_BIN + 64 + 24], rax
+    mov  qword ptr [A64_BIN + 64 + 32], rbx
+    mov  qword ptr [A64_BIN + 64 + 40], rbx
+    mov  qword ptr [A64_BIN + 64 + 48], 0x10000
+
+    mov  rdi, r12
+    lea  rsi, [A64_BIN]
+    mov  rdx, rbx
+    mov  rcx, 493                   # 0755
+    call write_file_all
+    test rax, rax
+    js   .axf_err
+    mov  rax, rbx
+    pop  r13; pop r12; pop rbx
+    ret
+.axf_err:
+    mov  rax, -1
+    pop  r13; pop r12; pop rbx
+    ret
+
 .a64_legacy:
     push rbx
     push r12

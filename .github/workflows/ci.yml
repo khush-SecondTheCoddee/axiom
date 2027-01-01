@@ -87,6 +87,8 @@ jobs:
           }
           EOF
           PATH=/nonexistent ./axiom build /tmp/v6_a64.ax -o artifacts/v6_lang_arm64 --target arm64 --codeinfo artifacts/v6a64.md
+          PATH=/nonexistent ./axiom build examples/axfm_gui.ax -o artifacts/axfm_a64 --target arm64 --codeinfo artifacts/axfm_a64.md
+          test "$(stat -c%s artifacts/axfm_a64)" -gt 4096
           artifacts/demo_x64 | grep -q "Hello directly from pure x86-64 machine code!"
           readelf --debug-dump=decodedline artifacts/demo_dbg | grep -q "source.ax"
           readelf -h artifacts/demo_a64 | grep -q "Machine:.*AArch64"
@@ -126,7 +128,7 @@ jobs:
 
       - name: Execute emitted ARM64 ELF64 binaries NATIVELY (zero QEMU!)
         run: |
-          chmod +x artifacts/demo_a64 artifacts/cteq_arm64 artifacts/v6_lang_arm64
+          chmod +x artifacts/demo_a64 artifacts/cteq_arm64 artifacts/v6_lang_arm64 artifacts/axfm_a64
           OUT1=$(./artifacts/demo_a64)
           echo "demo_a64 output: $OUT1"
           echo "$OUT1" | grep -q "Hello directly from pure"
@@ -136,6 +138,21 @@ jobs:
           OUT3=$(./artifacts/v6_lang_arm64)
           echo "v6_lang_arm64 output: $OUT3"
           test "$OUT3" = $'12\n30\n77\n88\n42'
+          ls -lh artifacts/axfm_a64
+          test "$(stat -c%s artifacts/axfm_a64)" -gt 4096
+          python3 - << 'PY'
+          import subprocess, hashlib, struct
+          r = subprocess.run(["./artifacts/axfm_a64"], input=b"T 100 240\nT 420 122\nT 360 28\nQ\n", capture_output=True, timeout=15)
+          assert r.returncode == 0, f"axfm_a64 exited {r.returncode}"
+          assert len(r.stdout) == 4 * 1536000, f"got {len(r.stdout)} bytes, want 6144000"
+          frames = [r.stdout[i*1536000:(i+1)*1536000] for i in range(4)]
+          hashes = [hashlib.sha256(f).hexdigest()[:16] for f in frames]
+          print("axfm_a64 native ARM64 frame hashes:", hashes)
+          assert len(set(hashes)) == 4, "frames did not change on touch!"
+          assert struct.unpack_from("<I", frames[0], (700*480+4)*4)[0] == 0xff0d1117
+          assert struct.unpack_from("<I", frames[3], (700*480+4)*4)[0] == 0xfff6f8fa
+          print("axfm_a64 native ARM64 480x800 ARGB8888 pipe + touch + Q exit PASSED!")
+          PY
           echo "Native ARM64 silicon execution completed with zero QEMU!"
 
       - name: Build & test NATIVE AArch64 host-side compiler (axiom-arm64, zero libc, zero QEMU!)
