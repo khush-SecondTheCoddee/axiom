@@ -150,13 +150,24 @@ for f in std/ui*.ax examples/axfm_gui.ax; do
   fi
 done
 PATH=/nonexistent ./axiom build examples/axfm_gui.ax -o "$TMP/axfm_gui" --codeinfo "$TMP/axfm.md" > /dev/null
-AXFM_OUT=$("$TMP/axfm_gui")
-LOAD_FLAGS=$(readelf -l "$TMP/axfm_gui" | grep "LOAD" | head -n1 || true)
+PATH=/nonexistent ./axiom build examples/axfm_gui.ax -o "$TMP/axfm_a64" --target arm64 --codeinfo "$TMP/axfm_a64.md" > /dev/null
+file "$TMP/axfm_a64" | grep -q "ARM aarch64"
 LOAD_RWE=$(readelf -l "$TMP/axfm_gui" | grep -A1 "LOAD" | grep -c "R E" || true)
-if [ "$ALL_OK" = "1" ] && [ "$AXFM_OUT" = $'364\n596\n0\n1\n1\n1\n5\n1\n1' ] && [ "$LOAD_RWE" -ge 1 ]; then
-  ok "All 7 std/ui*.ax + axfm_gui.ax pass 120 checks (0 errors), execute cleanly, strict W^X (R E)"
+PIPE_OK=$(python3 - "$TMP/axfm_gui" << 'PY'
+import subprocess, hashlib, struct, sys
+r = subprocess.run([sys.argv[1]], input=b"T 100 240\nT 420 122\nT 360 28\nQ\n", capture_output=True, timeout=10)
+assert r.returncode == 0 and len(r.stdout) == 4 * 1536000
+frames = [r.stdout[i*1536000:(i+1)*1536000] for i in range(4)]
+assert len(set(hashlib.sha256(f).hexdigest() for f in frames)) == 4
+assert struct.unpack_from("<I", frames[0], (700*480+4)*4)[0] == 0xff0d1117
+assert struct.unpack_from("<I", frames[3], (700*480+4)*4)[0] == 0xfff6f8fa
+print("OK")
+PY
+)
+if [ "$ALL_OK" = "1" ] && [ "$PIPE_OK" = "OK" ] && [ "$LOAD_RWE" -ge 1 ]; then
+  ok "All 7 std/ui*.ax + axfm_gui.ax pass 120 checks, 4x1536000B pipe + touch + arm64 + strict W^X (R E)"
 else
-  fail "Security gate / axfm_gui.ax check failed (ALL_OK=$ALL_OK, LOAD_RWE=$LOAD_RWE, OUT=$AXFM_OUT)"
+  fail "Security gate / axfm_gui.ax pipe check failed (ALL_OK=$ALL_OK, PIPE_OK=$PIPE_OK, LOAD_RWE=$LOAD_RWE)"
 fi
 
 echo "=== v8.0.0 Summary: $PASS passed, $FAIL failed ==="

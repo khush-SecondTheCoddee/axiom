@@ -57,6 +57,7 @@ RT_OFF_EPOLL:   .skip 8
 RT_OFF_HTTP:    .skip 8
 RT_OFF_TLS13:   .skip 8
 RT_OFF_UI:      .skip 8
+RT_OFF_AXFM:    .skip 8
 
 # Exported LINE_MAP for asm/debug_elf.s (-g DWARF v4 .debug_line)
 .global V5_LINE_COUNT, V5_LINE_MAP
@@ -189,6 +190,7 @@ v5k_ui_x11:     .asciz "ui_x11_wire_test"
 v5k_ui_axui:    .asciz "ui_axui_loopback_test"
 v5k_ui_cv:      .asciz "ui_canvas_scene_test"
 v5k_ui_shm:     .asciz "ui_memfd_shm_test"
+v5k_axfm_pipe:  .asciz "axfm_fb_pipe_run"
 v5k_ok:         .asciz "Ok"
 v5k_err:        .asciz "Err"
 v5k_some:       .asciz "Some"
@@ -266,6 +268,7 @@ v5_trig_ui_x11: .asciz "ui_x11_wire_test("
 v5_trig_ui_ax:  .asciz "ui_axui_loopback_test("
 v5_trig_ui_cv:  .asciz "ui_canvas_scene_test("
 v5_trig_ui_shm: .asciz "ui_memfd_shm_test("
+v5_trig_axfm:   .asciz "axfm_fb_pipe_run("
 
 .text
 
@@ -318,6 +321,7 @@ src_needs_v5:
     TRG v5_trig_ui_ax
     TRG v5_trig_ui_cv
     TRG v5_trig_ui_shm
+    TRG v5_trig_axfm
     xor  rax, rax
     pop  rbx
     ret
@@ -554,6 +558,7 @@ RT_GET v5_need_epoll,   RT_OFF_EPOLL,   rt_v6_epoll_start,      rt_v6_epoll_end
 RT_GET v5_need_http,    RT_OFF_HTTP,    rt_v6_http_start,       rt_v6_http_end
 RT_GET v5_need_tls13,   RT_OFF_TLS13,   rt_v7_tls13_start,      rt_v7_tls13_end
 RT_GET v5_need_ui,      RT_OFF_UI,      rt_v8_ui_start,         rt_v8_ui_end
+RT_GET v5_need_axfm,    RT_OFF_AXFM,    rt_v8_axfm_pipe_start,  rt_v8_axfm_pipe_end
 
 # ------------------------------------------------------------------
 # Token helpers
@@ -2240,9 +2245,15 @@ v5_expr_prim:
 
 .vp_bi_ui_shm:
     lea rdi, [V5_TMP1]; lea rsi, [v5k_ui_shm]; call str_eq
-    test rax, rax; jz .vp_chk_en
+    test rax, rax; jz .vp_bi_axfm
     call v5_need_ui; mov r12, rax; call v5_emit_args
     mov dil, 0xbf; call v5_eb; mov edi, 4; call v5_e4
+    mov rdi, r12; call v5_emit_call_off; jmp .vp_ret
+
+.vp_bi_axfm:
+    lea rdi, [V5_TMP1]; lea rsi, [v5k_axfm_pipe]; call str_eq
+    test rax, rax; jz .vp_chk_en
+    call v5_need_axfm; mov r12, rax; call v5_emit_args
     mov rdi, r12; call v5_emit_call_off; jmp .vp_ret
 
 .vp_chk_en:
@@ -3185,6 +3196,7 @@ compile_ax_v5_elf64:
     mov  qword ptr [RT_OFF_HTTP], 0
     mov  qword ptr [RT_OFF_TLS13], 0
     mov  qword ptr [RT_OFF_UI], 0
+    mov  qword ptr [RT_OFF_AXFM], 0
 
     # Zero ELF64 header
     lea rdi, [V5_BIN]; mov rsi, V5_HDR_SZ; call mem_zero

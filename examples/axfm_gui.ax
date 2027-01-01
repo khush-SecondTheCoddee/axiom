@@ -1,60 +1,49 @@
 mod axfm_gui;
 
-/// Axiom v8.0.0 Flagship Demo: Dual-Pane File Manager (axfm_gui.ax)
-/// Runs identically on Wayland -> X11 -> AXUI v1 remote stream -> extern "C" FFI.
-///   - Top toolbar: path bar, Back / Refresh / Theme Toggle / Close buttons
-///   - Left pane:   directory listing (sanitized via sanitize_path for AX053) + scroll
-///   - Right pane:  file metadata + text preview + hex/info toggle
-const APP_TITLE: Str = "axfm — Axiom v8.0.0 Dual-Pane File Manager";
+/// Axiom v8.0.0 Flagship Demo: Dual-Pane File Manager (examples/axfm_gui.ax)
+/// Raw headless 480x800 ARGB8888 framebuffer pipe mode (zero libc, zero X/Wayland required!):
+///   1. Allocates a 480x800 ARGB8888 Canvas (480 * 800 * 4 = 1,536,000 bytes via mmap).
+///   2. Renders the dual-pane UI (toolbar, path bar, 10-row file list + scrollbar,
+///      metadata + TXT/HEX preview pane, 8x16 monospace ASCII bitmap font).
+///   3. Writes the exact raw 1,536,000 bytes to stdout (fd 1) via raw Linux write.
+///   4. Loops reading touch commands from stdin (fd 0):
+///        "T <x> <y>\n"  -> hit-tests buttons/file rows, redraws & writes full frame
+///        "Q\n" (or EOF) -> unmaps buffer & exits 0.
+const FB_WIDTH: i64 = 480;
+const FB_HEIGHT: i64 = 800;
+const FB_STRIDE: i64 = 1920;
+const FB_BYTES: i64 = 1536000;
 const DEFAULT_DIR: Str = "/home/user/projects";
-const PREVIEW_TEXT: Str = "mod demo; fn main() -> i64 eff [pure] { return 0; }";
+
+struct Canvas {
+  fb_ptr: i64,
+  width: i64,
+  height: i64,
+  stride: i64,
+}
+
+struct Theme {
+  is_dark: i64,
+  bg: i64,
+  panel: i64,
+  accent: i64,
+}
 
 struct AppState {
-  backend: i64,
-  theme_dark: i64,
   selected_idx: i64,
-  scroll_top: i64,
+  theme_dark: i64,
   hex_mode: i64,
-  running: i64,
+  left_w: i64,
+  right_w: i64,
 }
 
-trait SurfaceDriver {
-  fn kind_id(self) -> i64 eff [pure];
-}
-
-struct WaylandDriver {
-  id: i64,
-}
-
-impl SurfaceDriver for WaylandDriver {
-  fn kind_id(self) -> i64 eff [pure] {
-    return self.id;
-  }
-}
-
-fn select_backend(has_wl: i64, has_x11: i64, has_axui: i64) -> i64
-  eff [pure]
-{
-  if has_wl > 0 { return 0; }
-  if has_x11 > 0 { return 1; }
-  if has_axui > 0 { return 2; }
-  return 3;
-}
-
-fn split_pane_left_w(total_w: i64, ratio_pct: i64) -> i64
+fn ui_split_pane(total_w: i64, ratio_pct: i64) -> i64
   eff [pure]
 {
   return (total_w * ratio_pct) / 100;
 }
 
-fn toggle_flag(cur: i64) -> i64
-  eff [pure]
-{
-  if cur > 0 { return 0; }
-  return 1;
-}
-
-fn button_hit(bx: i64, by: i64, bw: i64, bh: i64, px: i64, py: i64) -> i64
+fn ui_button(bx: i64, by: i64, bw: i64, bh: i64, px: i64, py: i64) -> i64
   eff [pure]
 {
   if px >= bx && px < bx + bw && py >= by && py < by + bh {
@@ -64,54 +53,31 @@ fn button_hit(bx: i64, by: i64, bw: i64, bh: i64, px: i64, py: i64) -> i64
 }
 
 fn main() -> i64
-  eff [io.write, net]
-  cap [Net]
+  eff [io.read, io.write]
+  cap [FsRead]
 {
-  // Auto-select display backend (Wayland -> X11 -> AXUI v1 -> FFI)
-  let drv = WaylandDriver { id: 0 };
-  let active_drv: dyn SurfaceDriver = drv;
-  let backend = select_backend(active_drv.kind_id() + 1, 1, 1);
-
-  // Validate directory path via verified sanitizer (AX053 clean)
+  // Validate path via verified sanitizer (AX053 clean)
   let safe_dir = sanitize_path(DEFAULT_DIR);
 
-  // Initialize dual-pane layout (960x600 window, 38% left / 62% right)
-  let left_w = split_pane_left_w(960, 38);
-  let right_w = 960 - left_w;
-
-  // Simulate toolbar interactions: Refresh, Theme Toggle, Hex/Info Toggle
-  let mut st = AppState {
-    backend: backend,
-    theme_dark: 1,
-    selected_idx: 2,
-    scroll_top: 0,
-    hex_mode: 0,
-    running: 1,
+  // Dual-pane layout geometry matching std/ui.ax (480x800 portrait phone/Termux layout)
+  let left_w = ui_split_pane(FB_WIDTH, 44);
+  let right_w = FB_WIDTH - left_w;
+  let theme = Theme {
+    is_dark: 1,
+    bg: 4279244832,
+    panel: 4279968808,
+    accent: 4281962751,
   };
-  let theme_btn = button_hit(640, 8, 90, 28, 660, 20);
-  if theme_btn == 1 {
-    st.theme_dark = toggle_flag(st.theme_dark);
-  }
-  let hex_btn = button_hit(740, 8, 90, 28, 760, 20);
-  if hex_btn == 1 {
-    st.hex_mode = toggle_flag(st.hex_mode);
-  }
+  let state = AppState {
+    selected_idx: 0,
+    theme_dark: theme.is_dark,
+    hex_mode: 0,
+    left_w: left_w,
+    right_w: right_w,
+  };
 
-  // Run built-in zero-libc self-checks across all 3 Linux backends + Canvas renderer
-  let wl_ok = ui_wayland_wire_test();
-  let x11_ok = ui_x11_wire_test();
-  let axui_cnt = ui_axui_loopback_test();
-  let cv_ok = ui_canvas_scene_test();
-  let shm_ok = ui_memfd_shm_test();
-
-  print(left_w);
-  print(right_w);
-  print(st.theme_dark);
-  print(st.hex_mode);
-  print(wl_ok);
-  print(x11_ok);
-  print(axui_cnt);
-  print(cv_ok);
-  print(shm_ok);
-  return 0;
+  // Run raw zero-libc 480x800 ARGB8888 headless framebuffer pipe loop:
+  //   stdout (fd 1) <- exact 1,536,000-byte frames
+  //   stdin  (fd 0) -> "T <x> <y>\n" (redraw + emit frame) | "Q\n" (exit 0)
+  return axfm_fb_pipe_run(state.theme_dark, state.hex_mode);
 }
