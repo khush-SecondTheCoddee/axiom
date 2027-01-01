@@ -5,7 +5,7 @@
 Axiom is an AI-native, capability-secure, low-level programming language whose **entire compiler, 120-rule security checker, plain-English `CODEINFO.md` translator, and direct ELF64 machine-code emitter** are written in **pure x86-64 Assembly (`asm/*.s`)** talking directly to Linux kernel syscalls.
 
 > AI Agents: see [SKILLS.md](SKILLS.md) for the complete machine-readable workflow, rules, and CLI reference.
-> Benchmarks: see [benchmarks/COMPARISON.md](benchmarks/COMPARISON.md) for reproducible results vs. 13 top languages (C/GCC, C/Clang, C++, Rust, Go, Dart AOT, Java 21, Bun, Node.js, PHP, Ruby, Perl, Python).
+> Benchmarks: see [benchmarks/COMPARISON.md](benchmarks/COMPARISON.md) (14 languages) and [benchmarks/INDEPENDENT_REPORT.md](benchmarks/INDEPENDENT_REPORT.md) (fresh untuned independent tests).
 
 ## Why Axiom Is Different
 

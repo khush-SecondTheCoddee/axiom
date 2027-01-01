@@ -1,0 +1,274 @@
+{
+  "linear_50m": {
+    "n": 50000000,
+    "mul": 17,
+    "checksum": "21249999575000000",
+    "rows": [
+      {
+        "language": "Axiom v1.1.0 (pure x86-64)",
+        "median_ms": 24.42,
+        "min_ms": 21.29,
+        "build_ms": 0.9,
+        "binary_bytes": 289
+      },
+      {
+        "language": "C (Clang 18 -O3)",
+        "median_ms": 1.6,
+        "min_ms": 1.39,
+        "build_ms": 89.0,
+        "binary_bytes": 16016
+      },
+      {
+        "language": "C (GCC 13 -O3)",
+        "median_ms": 1.49,
+        "min_ms": 1.31,
+        "build_ms": 47.4,
+        "binary_bytes": 15976
+      },
+      {
+        "language": "C++ (G++ 13 -O3)",
+        "median_ms": 2.5,
+        "min_ms": 2.27,
+        "build_ms": 248.1,
+        "binary_bytes": 16320
+      },
+      {
+        "language": "Rust 1.100 (-O3)",
+        "median_ms": 1.93,
+        "min_ms": 1.53,
+        "build_ms": 99.0,
+        "binary_bytes": 4492976
+      },
+      {
+        "language": "Go 1.24",
+        "median_ms": 25.85,
+        "min_ms": 23.9,
+        "build_ms": 163.4,
+        "binary_bytes": 2204642
+      },
+      {
+        "language": "Dart 3.14 AOT",
+        "median_ms": 29.39,
+        "min_ms": 25.23,
+        "build_ms": 1185.5,
+        "binary_bytes": 6563624
+      },
+      {
+        "language": "Java 21 (OpenJDK)",
+        "median_ms": 75.91,
+        "min_ms": 72.55,
+        "build_ms": 475.8,
+        "binary_bytes": 483
+      },
+      {
+        "language": "Bun 1.2 (JSC)",
+        "median_ms": 51.64,
+        "min_ms": 42.0,
+        "build_ms": null,
+        "binary_bytes": null
+      },
+      {
+        "language": "Node.js 22 (V8)",
+        "median_ms": 74.73,
+        "min_ms": 72.07,
+        "build_ms": null,
+        "binary_bytes": null
+      },
+      {
+        "language": "PHP 8.3",
+        "median_ms": 313.77,
+        "min_ms": 291.52,
+        "build_ms": null,
+        "binary_bytes": null
+      },
+      {
+        "language": "Ruby 3.2",
+        "median_ms": 1178.81,
+        "min_ms": 1147.98,
+        "build_ms": null,
+        "binary_bytes": null
+      },
+      {
+        "language": "Perl 5.38",
+        "median_ms": 1495.23,
+        "min_ms": 1468.86,
+        "build_ms": null,
+        "binary_bytes": null
+      },
+      {
+        "language": "Python 3.12",
+        "median_ms": 5396.45,
+        "min_ms": 5378.59,
+        "build_ms": null,
+        "binary_bytes": null
+      }
+    ]
+  },
+  "mod_30m_1009": {
+    "n": 30000000,
+    "mul": 53,
+    "mod": 1009,
+    "checksum": "15119999472",
+    "rows": [
+      {
+        "language": "Axiom v1.1.0 (pure x86-64)",
+        "median_ms": 9.34,
+        "min_ms": 8.63,
+        "build_ms": 1.1,
+        "binary_bytes": 592
+      },
+      {
+        "language": "C (Clang 18 -O3)",
+        "median_ms": 15.03,
+        "min_ms": 14.99,
+        "build_ms": 95.3,
+        "binary_bytes": 16016
+      },
+      {
+        "language": "C (GCC 13 -O3)",
+        "median_ms": 20.75,
+        "min_ms": 18.87,
+        "build_ms": 45.7,
+        "binary_bytes": 15976
+      },
+      {
+        "language": "C++ (G++ 13 -O3)",
+        "median_ms": 22.05,
+        "min_ms": 21.77,
+        "build_ms": 301.1,
+        "binary_bytes": 16320
+      },
+      {
+        "language": "Rust 1.100 (-O3)",
+        "median_ms": 21.01,
+        "min_ms": 19.24,
+        "build_ms": 100.8,
+        "binary_bytes": 4493136
+      },
+      {
+        "language": "Go 1.24",
+        "median_ms": 30.18,
+        "min_ms": 27.11,
+        "build_ms": 172.5,
+        "binary_bytes": 2203994
+      },
+      {
+        "language": "Dart 3.14 AOT",
+        "median_ms": 39.26,
+        "min_ms": 33.26,
+        "build_ms": 1144.5,
+        "binary_bytes": 6563632
+      },
+      {
+        "language": "Java 21 (OpenJDK)",
+        "median_ms": 79.62,
+        "min_ms": 76.99,
+        "build_ms": 453.4,
+        "binary_bytes": 500
+      },
+      {
+        "language": "Bun 1.2 (JSC)",
+        "median_ms": 63.2,
+        "min_ms": 52.36,
+        "build_ms": null,
+        "binary_bytes": null
+      },
+      {
+        "language": "Node.js 22 (V8)",
+        "median_ms": 85.25,
+        "min_ms": 84.47,
+        "build_ms": null,
+        "binary_bytes": null
+      },
+      {
+        "language": "PHP 8.3",
+        "median_ms": 276.85,
+        "min_ms": 263.59,
+        "build_ms": null,
+        "binary_bytes": null
+      },
+      {
+        "language": "Ruby 3.2",
+        "median_ms": 839.22,
+        "min_ms": 815.32,
+        "build_ms": null,
+        "binary_bytes": null
+      },
+      {
+        "language": "Perl 5.38",
+        "median_ms": 1178.93,
+        "min_ms": 1170.2,
+        "build_ms": null,
+        "binary_bytes": null
+      },
+      {
+        "language": "Python 3.12",
+        "median_ms": 3711.02,
+        "min_ms": 3598.43,
+        "build_ms": null,
+        "binary_bytes": null
+      }
+    ]
+  },
+  "security_unseen": {
+    "axiom": {
+      "errors": 26,
+      "warnings": 4,
+      "infos": 1,
+      "exit_code": 1,
+      "codes": [
+        "AX006",
+        "AX018",
+        "AX019",
+        "AX027",
+        "AX031",
+        "AX033",
+        "AX042",
+        "AX045",
+        "AX046",
+        "AX047",
+        "AX048",
+        "AX059",
+        "AX060",
+        "AX061",
+        "AX064",
+        "AX065",
+        "AX066",
+        "AX067",
+        "AX070",
+        "AX071",
+        "AX081",
+        "AX082",
+        "AX089",
+        "AX095",
+        "AX100",
+        "AX103",
+        "AX109",
+        "AX112",
+        "AX119"
+      ]
+    },
+    "gcc": {
+      "exit_code": 0,
+      "warnings": 4
+    },
+    "clang": {
+      "exit_code": 0,
+      "warnings": 4
+    },
+    "rustc": {
+      "exit_code": 1,
+      "errors": 3
+    },
+    "go_vet": {
+      "exit_code": 0,
+      "warnings": 0
+    },
+    "python_py_compile": {
+      "exit_code": 0
+    },
+    "node_check": {
+      "exit_code": 0
+    }
+  }
+}

@@ -1,0 +1,41 @@
+mod independent_sec;
+use crypto.*;
+
+pub fn unseen_bad_service(input: Tainted<Str>, key: Secret<Str>, flag: bool) -> i64 {
+  let aws_key: Str = "AKIAIOSFODNN7EXAMPLE";
+  let gh_tok: Str = "ghp_1234567890abcdefghijkl";
+  let _h: Str = crypto.sha1(aws_key);
+  let _c: Str = des(gh_tok);
+  let _r: i64 = rand.fast();
+  let _tv: bool = tls_verify: false;
+  let _pm: i64 = 0o777;
+  let _pm2: i64 = 0o666;
+  let _sh: Str = "sh -c " + input;
+  let _rx: Str = "(.*)*";
+  let _e: Result<Str, Err> = env.get("SECRET");
+  let _w: Unit = fs.write("out.txt", "data");
+  let _t: i64 = clock.now();
+  let _rn: i64 = rand.next();
+  let _u: i64 = 0;
+  let _z: i64 = 100 % 0;
+  let _s: i64 = 1 << 64;
+  let _o: i64 = key.unwrap();
+  let _n: i64 = nil;
+  let _m: HashMap<Str, i64> = 0;
+  sleep(5000);
+  assert false;
+  unsafe { assert true; }
+  while true {
+    if flag {
+      match _e {
+        Ok(v) => { print(v); },
+        Err(_) => {}
+      }
+    }
+  }
+  return _z;
+}
+
+fn bad_root_cap(_r: cap Root) eff [pure] pre false post false {
+  let _x: i64 = 1;;
+}
