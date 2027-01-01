@@ -12,6 +12,7 @@ SRC_BUF:        .skip 262144        # 256 KiB source buffer
 .global OUT_BUF
 OUT_BUF:        .skip 262144        # 256 KiB output buffer (JSON / CODEINFO.md)
 OUT_LEN:        .skip 8
+TARGET_ARM64:   .skip 8
 
 .section .rodata
 cmd_check:      .asciz "check"
@@ -27,23 +28,27 @@ cmd_help_flag:  .asciz "--help"
 flag_json:      .asciz "--json"
 flag_out:       .asciz "-o"
 flag_codeinfo:  .asciz "--codeinfo"
+flag_target:    .asciz "--target"
+tgt_arm64:      .asciz "arm64"
+tgt_aarch64:    .asciz "aarch64"
 default_out:    .asciz "axiom_out"
 default_md:     .asciz "CODEINFO.md"
 
 msg_usage:
-    .ascii "Axiom v1.0.0 — Pure x86-64 Machine-Language Compiler (Zero Rust, Zero C, Zero libc)\n\n"
+    .ascii "Axiom v2.0.0 (Stable 1.0) — Pure x86-64 Machine-Language Compiler (Zero Rust, Zero C, Zero libc)\n\n"
     .ascii "USAGE:\n"
-    .ascii "  ./axiom build <file.ax> [-o out] [--codeinfo path]   Check (120 rules), emit ELF64, write CODEINFO.md\n"
-    .ascii "  ./axiom check <file.ax> [--json]                     Run all 120 static/security checks\n"
+    .ascii "  ./axiom build <file.ax> [-o out] [--target x86_64|arm64] [--codeinfo path]\n"
+    .ascii "  ./axiom check <file.ax> [--json]                     Run 120 token-driven checks (exact line:col)\n"
     .ascii "  ./axiom doc <file.ax> [-o CODEINFO.md]               Translate code to plain English CODEINFO.md\n"
     .ascii "  ./axiom checks [--json]                              List all 120 enforced checks (AX001-AX120)\n"
     .ascii "  ./axiom explain <AXxxx> [--json]                     Explain a check rule\n"
     .ascii "  ./axiom --version                                    Show compiler version\n"
     .byte 0
 
-msg_ver:        .asciz "axiom 1.0.0 (pure x86-64 assembly, zero libc, 120 checks, auto CODEINFO.md)\n"
+msg_ver:        .asciz "axiom 2.0.0 (Stable 1.0: pure x86-64 asm, lexer, ownership, call-graph, AVX2/v1, ARM64 ELF64, 120 checks)\n"
 msg_read_err:   .asciz "Error: failed to read input file.\n"
 msg_built1:     .asciz "Built standalone x86-64 ELF64 binary `"
+msg_built1_a64: .asciz "Built standalone ARM64 (aarch64) ELF64 binary `"
 msg_built2:     .asciz "` ("
 msg_built3:     .asciz " bytes, zero external tools, zero libc).\n"
 msg_md_ok:      .asciz "Generated plain-English review: `"
@@ -60,6 +65,7 @@ msg_unk_chk:    .asciz "Unknown check ID. Run `./axiom checks` to list AX001-AX1
 # Formatting fragments
 s_nl:           .asciz "\n"
 s_sp:           .asciz "  "
+s_colon:        .asciz ":"
 s_colon_sp:     .asciz ": "
 s_line:         .asciz " (line "
 s_rparen_nl:    .asciz ")\n"
@@ -490,8 +496,10 @@ append_check_json:
     lea  rcx, [DIAG_BUF + rax]
     mov  r8, qword ptr [rcx + 0]
     mov  r9, qword ptr [rcx + 8]
+    mov  r10, qword ptr [rcx + 16]
     imul rax, r8, 56
     lea  r15, [CHECKS_TABLE + rax]
+    push r10
     push r9
     lea  rdi, [OUT_BUF]
     mov  rsi, r14
@@ -522,9 +530,10 @@ append_check_json:
     mov  rsi, r14
     lea  rdx, [j_d_col]
     call buf_append_cstr
+    pop  r10
     lea  rdi, [OUT_BUF]
     mov  rsi, r14
-    mov  rdx, 1
+    mov  rdx, r10
     call buf_append_i64
     lea  rdi, [OUT_BUF]
     mov  rsi, r14
@@ -562,8 +571,10 @@ append_check_json:
     lea  rcx, [DIAG_BUF + rax]
     mov  r8, qword ptr [rcx + 0]
     mov  r9, qword ptr [rcx + 8]
+    mov  r10, qword ptr [rcx + 16]
     imul rax, r8, 56
     lea  r15, [CHECKS_TABLE + rax]
+    push r10
     push r9
     mov  rdi, qword ptr [r15 + 16]
     call print_cstr
@@ -580,6 +591,12 @@ append_check_json:
     pop  r9
     mov  rdi, 1
     mov  rsi, r9
+    call print_fd_i64
+    lea  rdi, [s_colon]
+    call print_cstr
+    pop  r10
+    mov  rdi, 1
+    mov  rsi, r10
     call print_fd_i64
     lea  rdi, [s_rparen_nl]
     call print_cstr
@@ -676,11 +693,12 @@ append_check_json:
     call sys_exit_code
 
 # ------------------------------------------------------------------
-# axiom build <file.ax> [-o out] [--codeinfo path]
+# axiom build <file.ax> [-o out] [--target x86_64|arm64] [--codeinfo path]
 # ------------------------------------------------------------------
 .do_build:
     cmp  r12, 3
     jl   .do_usage
+    mov  qword ptr [TARGET_ARM64], 0
     mov  r14, qword ptr [r13 + 16]  # src_path
     lea  r15, [default_out]         # out_bin_path
     lea  rbp, [default_md]          # codeinfo_path
@@ -703,11 +721,36 @@ append_check_json:
     lea  rsi, [flag_codeinfo]
     call str_eq
     test rax, rax
-    jz   .bld_next
+    jz   .bld_try_tgt
     inc  rbx
     cmp  rbx, r12
     jge  .bld_go
     mov  rbp, qword ptr [r13 + rbx*8]
+    jmp  .bld_next
+.bld_try_tgt:
+    mov  rdi, qword ptr [r13 + rbx*8]
+    lea  rsi, [flag_target]
+    call str_eq
+    test rax, rax
+    jz   .bld_next
+    inc  rbx
+    cmp  rbx, r12
+    jge  .bld_go
+    mov  rdi, qword ptr [r13 + rbx*8]
+    lea  rsi, [tgt_arm64]
+    call str_eq
+    test rax, rax
+    jnz  .bld_set_a64
+    mov  rdi, qword ptr [r13 + rbx*8]
+    lea  rsi, [tgt_aarch64]
+    call str_eq
+    test rax, rax
+    jz   .bld_set_x64
+.bld_set_a64:
+    mov  qword ptr [TARGET_ARM64], 1
+    jmp  .bld_next
+.bld_set_x64:
+    mov  qword ptr [TARGET_ARM64], 0
 .bld_next:
     inc  rbx
     jmp  .bld_args
@@ -749,15 +792,27 @@ append_check_json:
     call sys_exit_code
 
 .bld_emit:
-    # 4. Directly emit standalone static Linux x86-64 ELF64 binary
+    # 4. Directly emit standalone static ELF64 binary (x86-64 or ARM64)
     lea  rdi, [SRC_BUF]
     mov  rsi, rbx
     mov  rdx, r15
+    cmp  qword ptr [TARGET_ARM64], 0
+    jne  .bld_emit_a64
     call compile_ax_to_elf64
+    jmp  .bld_emit_done
+.bld_emit_a64:
+    call compile_ax_to_arm64
+.bld_emit_done:
     test rax, rax
     js   .err_read
     push rax
+    cmp  qword ptr [TARGET_ARM64], 0
+    jne  .bld_msg_a64
     lea  rdi, [msg_built1]
+    jmp  .bld_msg_p
+.bld_msg_a64:
+    lea  rdi, [msg_built1_a64]
+.bld_msg_p:
     call print_cstr
     mov  rdi, r15
     call print_cstr

@@ -1,11 +1,56 @@
 .intel_syntax noprefix
 
 # ------------------------------------------------------------------
-# Pure x86-64 Assembly Static, Security & AI-Ergonomic Checker
-# Scans raw .ax source buffer in memory against rules AX001-AX120.
-# Records diagnostics into DIAG_BUF (max 256 findings).
-# Each diag record (32 bytes): check_idx(8), line(8), col(8), reserved(8)
+# Axiom v2.0 (Stable 1.0) — Token-Driven Semantic, Ownership,
+# Relationship/Call-Graph, Dataflow-Taint, Secret & Effect Analyzer
+#
+# Runs strictly over TOK_BUF (comments are ALREADY stripped by lexer.s!)
+# Reports EXACT 1-based line AND exact 1-based column for every finding.
 # ------------------------------------------------------------------
+
+# Effect bitmask constants
+.equ EFF_PURE,     1
+.equ EFF_IO_READ,  2
+.equ EFF_IO_WRITE, 4
+.equ EFF_NET,      8
+.equ EFF_PROC,     16
+.equ EFF_ENV,      32
+.equ EFF_CLOCK,    64
+.equ EFF_RAND,     128
+.equ EFF_ALLOC,    256
+.equ EFF_IMPURE_MASK, (EFF_IO_READ|EFF_IO_WRITE|EFF_NET|EFF_PROC|EFF_ENV|EFF_CLOCK|EFF_RAND)
+
+# Capability bitmask constants
+.equ CAP_FSR,   1
+.equ CAP_FSW,   2
+.equ CAP_NET,   4
+.equ CAP_PROC,  8
+.equ CAP_ENV,   16
+.equ CAP_CLK,   32
+.equ CAP_RAND,  64
+
+# Symbol flags
+.equ SYM_MUT,       1
+.equ SYM_TAINTED,   2
+.equ SYM_SECRET,    4
+.equ SYM_INIT,      8
+.equ SYM_MOVED,     16
+.equ SYM_IMM_BOR,   32
+.equ SYM_MUT_BOR,   64
+.equ SYM_IS_CAP,    128
+.equ SYM_IS_COPY,   256
+.equ SYM_FOR_VAR,   512
+.equ SYM_PARAM,     1024
+
+# FN flags
+.equ FN_PUB,        1
+.equ FN_HAS_EFF,    2
+.equ FN_HAS_DOC,    4
+.equ FN_HAS_PRE,    8
+.equ FN_HAS_POST,   16
+.equ FN_ASYNC,      32
+.equ FN_AUDIT_UNS,  64
+.equ FN_ZERO_ALLOC, 128
 
 .section .bss
 .align 8
@@ -18,102 +63,235 @@ WARN_COUNT:     .skip 8
 .global INFO_COUNT
 INFO_COUNT:     .skip 8
 .global DIAG_BUF
-DIAG_BUF:       .skip 256 * 32
+DIAG_BUF:       .skip 512 * 32      # up to 512 findings: idx(8), line(8), col(8), pad(8)
+
+.global ACTUAL_EFFS
+ACTUAL_EFFS:    .skip 8             # actual observed effect bitmask (whole program)
+.global ACTUAL_CAPS
+ACTUAL_CAPS:    .skip 8             # actual observed capability bitmask (whole program)
+
+.global FN_COUNT
+FN_COUNT:       .skip 8
+# FN_TBL (64 entries x 96 bytes):
+#   +0:  name (32 bytes, NUL-terminated)
+#   +32: decl_line (8)
+#   +40: decl_col (8)
+#   +48: decl_effs (8)
+#   +56: actual_effs (8)
+#   +64: decl_caps (8)
+#   +72: flags (8)
+#   +80: param_taint_mask (8)   (bit k = param k is Tainted<>)
+#   +88: ret_flags (8)          (bit 0 = returns taint, bit 1 = returns secret)
+.global FN_TBL
+FN_TBL:         .skip 64 * 96
+
+.global EDGE_COUNT
+EDGE_COUNT:     .skip 8
+# CALL_EDGES (256 x 16 bytes): caller_idx(8), callee_idx(8)
+.global CALL_EDGES
+CALL_EDGES:     .skip 256 * 16
+
+# Per-function symbol table (128 x 64 bytes):
+#   +0:  name (32)
+#   +32: flags (8)
+#   +40: line (8)
+#   +48: col (8)
+#   +56: move_count (8)
+SYM_COUNT:      .skip 8
+SYM_TBL:        .skip 128 * 64
+
+TMP_TOK_STR:    .skip 128
+TMP_TOK_STR2:   .skip 128
+CUR_FN_IDX:     .skip 8
+CUR_FN_BRACE:   .skip 8
+LAST_DOC_LINE:  .skip 8
+IN_MOD_UNSAFE:  .skip 8
+LAST_MOVED_TOK: .skip 8
 
 .section .rodata
-p_tab:          .asciz "\t"
+kw_fn:          .asciz "fn"
+kw_pub:         .asciz "pub"
+kw_async:       .asciz "async"
+kw_use:         .asciz "use"
+kw_static:      .asciz "static"
+kw_mut:         .asciz "mut"
+kw_let:         .asciz "let"
+kw_for:         .asciz "for"
+kw_while:       .asciz "while"
+kw_if:          .asciz "if"
+kw_return:      .asciz "return"
+kw_eff:         .asciz "eff"
+kw_pure:        .asciz "pure"
+kw_cap:         .asciz "cap"
+kw_pre:         .asciz "pre"
+kw_post:        .asciz "post"
+kw_assert:      .asciz "assert"
+kw_unsafe:      .asciz "unsafe"
+kw_audit_uns:   .asciz "audit_unsafe"
+kw_true:        .asciz "true"
+kw_false:       .asciz "false"
+kw_null:        .asciz "null"
+kw_nil:         .asciz "nil"
+kw_undef:       .asciz "undefined"
+kw_unwrap:      .asciz "unwrap"
+kw_ref:         .asciz "ref"
+kw_mutref:      .asciz "mutref"
+kw_tainted:     .asciz "Tainted"
+kw_sanitized:   .asciz "Sanitized"
+kw_secret:      .asciz "Secret"
+kw_str:         .asciz "Str"
+kw_vec:         .asciz "Vec"
+kw_bytes:       .asciz "Bytes"
+kw_hashmap:     .asciz "HashMap"
+kw_eval:        .asciz "eval"
+kw_exec_code:   .asciz "exec_code"
+kw_sleep:       .asciz "sleep"
+kw_print:       .asciz "print"
+kw_println:     .asciz "println"
+kw_io:          .asciz "io"
+kw_fs:          .asciz "fs"
+kw_net:         .asciz "net"
+kw_http:        .asciz "http"
+kw_sql:         .asciz "sql"
+kw_proc:        .asciz "proc"
+kw_env:         .asciz "env"
+kw_clock:       .asciz "clock"
+kw_rand:        .asciz "rand"
+kw_log:         .asciz "log"
+kw_crypto:      .asciz "crypto"
+kw_read:        .asciz "read"
+kw_write:       .asciz "write"
+kw_open:        .asciz "open"
+kw_get:         .asciz "get"
+kw_post_m:      .asciz "post"
+kw_fetch:       .asciz "fetch"
+kw_exec:        .asciz "exec"
+kw_shell:       .asciz "shell"
+kw_query:       .asciz "query"
+kw_html:        .asciz "html"
+kw_raw:         .asciz "raw"
+kw_info:        .asciz "info"
+kw_warn:        .asciz "warn"
+kw_error:       .asciz "error"
+kw_now:         .asciz "now"
+kw_now_ns:      .asciz "now_ns"
+kw_clock_ns:    .asciz "clock_ns"
+kw_next:        .asciz "next"
+kw_fast:        .asciz "fast"
+kw_md5:         .asciz "md5"
+kw_sha1:        .asciz "sha1"
+kw_crc32:       .asciz "crc32"
+kw_rc4:         .asciz "rc4"
+kw_des:         .asciz "des"
+kw_aes_ecb:     .asciz "aes_ecb"
+kw_all:         .asciz "All"
+kw_root:        .asciz "Root"
+kw_fsr:         .asciz "FsRead"
+kw_fsw:         .asciz "FsWrite"
+kw_cap_net:     .asciz "Net"
+kw_cap_proc:    .asciz "Proc"
+kw_cap_env:     .asciz "Env"
+kw_cap_clk:     .asciz "Clock"
+kw_cap_rand:    .asciz "Rand"
+kw_tls_ver:     .asciz "tls_verify"
+kw_err_kw:      .asciz "Err"
+kw_i64:         .asciz "i64"
+kw_i32:         .asciz "i32"
+kw_u64:         .asciz "u64"
+kw_f64:         .asciz "f64"
+kw_bool:        .asciz "bool"
+kw_char:        .asciz "char"
+kw_unit:        .asciz "Unit"
+kw_alloc:       .asciz "alloc"
+kw_san_sql:     .asciz "sanitize_sql"
+kw_san_cmd:     .asciz "sanitize_cmd"
+kw_san_path:    .asciz "sanitize_path"
+kw_esc_html:    .asciz "escape_html"
+kw_san_url:     .asciz "sanitize_url"
+kw_san_log:     .asciz "sanitize_log"
+kw_const_eq:    .asciz "const_eq"
+
 p_dsemi:        .asciz ";;"
-p_null:         .asciz "null"
-p_nil:          .asciz "nil"
-p_undef:        .asciz "undefined"
-p_unwrap:       .asciz ".unwrap("
-p_unsafe:       .asciz "unsafe {"
-p_audit:        .asciz "audit_unsafe"
-p_div0:         .asciz "/ 0"
-p_mod0:         .asciz "% 0"
-p_shl64:        .asciz "<< 64"
-p_cap_all:      .asciz "cap All"
-p_cap_root:     .asciz "cap Root"
-p_static_mut:   .asciz "static mut "
-p_fs_read:      .asciz "fs.read("
-p_fs_write:     .asciz "fs.write("
-p_net_get:      .asciz "net.get("
-p_proc_exec:    .asciz "proc.exec("
-p_env_get:      .asciz "env.get("
-p_clock_now:    .asciz "clock.now("
-p_rand_next:    .asciz "rand.next("
-p_sql_query:    .asciz "sql.query("
-p_http_html:    .asciz "http.html("
-p_log_info:     .asciz "log.info("
-p_eval:         .asciz "eval("
-p_sel_cat:      .asciz "\"SELECT "
-p_sh_cat:       .asciz "\"sh -c "
+p_dotstar:      .asciz ".*"
+p_eq:           .asciz "="
+p_eqeq:         .asciz "=="
+p_ne:           .asciz "!="
+p_lbrace:       .asciz "{"
+p_rbrace:       .asciz "}"
+p_lparen:       .asciz "("
+p_rparen:       .asciz ")"
+p_lbrack:       .asciz "["
+p_rbrack:       .asciz "]"
+p_colon:        .asciz ":"
+p_semi:         .asciz ";"
+p_dot:          .asciz "."
+p_comma:        .asciz ","
+p_slash:        .asciz "/"
+p_pct:          .asciz "%"
+p_plus:         .asciz "+"
+p_shl:          .asciz "<<"
+p_lt:           .asciz "<"
+p_gt:           .asciz ">"
+p_fatarrow:     .asciz "=>"
+p_zero:         .asciz "0"
+p_64:           .asciz "64"
+p_o777:         .asciz "0o777"
+p_o666:         .asciz "0o666"
+p_star_s:       .asciz "*"
+p_sql_sel:      .asciz "SELECT "
+p_sql_ins:      .asciz "INSERT "
+p_sql_del:      .asciz "DELETE "
+p_sql_upd:      .asciz "UPDATE "
+p_sh_c:         .asciz "sh -c "
+p_bash_c:       .asciz "bash -c "
 p_redos1:       .asciz "(a+)+"
 p_redos2:       .asciz "(.*)*"
-p_sk:           .asciz "\"sk-"
-p_akia:         .asciz "\"AKIA"
-p_ghp:          .asciz "\"ghp_"
-p_md5:          .asciz "md5("
-p_sha1:         .asciz "sha1("
-p_rc4:          .asciz "rc4("
-p_des:          .asciz "des("
-p_rand_fast:    .asciz "rand.fast("
-p_tls_false:    .asciz "tls_verify: false"
-p_cors_star:    .asciz "\"*\""
-p_perm777:      .asciz "0o777"
-p_perm666:      .asciz "0o666"
-p_pre_false:    .asciz "pre false"
-p_post_false:   .asciz "post false"
-p_pre_true:     .asciz "pre true"
-p_assert_false: .asciz "assert false"
-p_while_true:   .asciz "while true"
-p_empty_while:  .asciz "while "
-p_empty_blk:    .asciz "{}"
-p_err_swallow:  .asciz "Err(_) => {}"
-p_wildcard_use: .asciz "use "
-p_dot_star:     .asciz ".*"
-p_tainted:      .asciz "Tainted<"
-p_secret:       .asciz "Secret<"
-p_secret_eq:    .asciz "token == "
-p_print_tok:    .asciz "print(token)"
-p_cap_fsr:      .asciz "cap FsRead"
-p_cap_fsw:      .asciz "cap FsWrite"
-p_cap_net:      .asciz "cap Net"
-p_cap_proc:     .asciz "cap Proc"
-p_cap_env:      .asciz "cap Env"
-p_cap_clk:      .asciz "cap Clock"
-p_cap_rnd:      .asciz "cap Rand"
-p_eff_kw:       .asciz "eff ["
-p_eff_pure:     .asciz "eff [pure]"
-p_pub_fn:       .asciz "pub fn "
-p_fn_kw:        .asciz "fn "
-p_doc_cmt:      .asciz "///"
-p_pre_kw:       .asciz "pre "
-p_post_kw:      .asciz "post "
-p_float_eq:     .asciz "1.0 == 1.0"
-p_sleep:        .asciz "sleep("
-p_hashmap:      .asciz "HashMap"
-p_vec_push:     .asciz "vec.push("
-p_async_fn:     .asciz "async fn "
-p_spawn_kw:     .asciz "spawn {"
 
-# Severity comparison strings
-sev_err:        .asciz "error"
-sev_warn:       .asciz "warning"
+# Secret prefix table (exact case-sensitive patterns in ANY string literal)
+sp_sk:          .asciz "sk-"
+sp_pk:          .asciz "pk_live"
+sp_akia:        .asciz "AKIA"
+sp_asia:        .asciz "ASIA"
+sp_ghp:         .asciz "ghp_"
+sp_gho:         .asciz "gho_"
+sp_ghpat:       .asciz "github_pat_"
+sp_glpat:       .asciz "glpat-"
+sp_xoxb:        .asciz "xoxb-"
+sp_xoxp:        .asciz "xoxp-"
+sp_aiza:        .asciz "AIza"
+sp_jwt:         .asciz "eyJ"
+sp_pem:         .asciz "-----BEGIN"
+
+# Sensitive variable-name substrings (lowercase!)
+sn_apikey:      .asciz "api_key"
+sn_apikey2:     .asciz "apikey"
+sn_secret:      .asciz "secret"
+sn_password:    .asciz "password"
+sn_passwd:      .asciz "passwd"
+sn_pwd:         .asciz "pwd"
+sn_token:       .asciz "token"
+sn_salt:        .asciz "salt"
+sn_jwt:         .asciz "jwt"
+sn_hmac:        .asciz "hmac"
+sn_privkey:     .asciz "private_key"
+sn_cred:        .asciz "credential"
+sn_bearer:      .asciz "bearer"
+sn_access:      .asciz "access_key"
+sn_auth:        .asciz "auth"
+sn_key:         .asciz "key"
 
 .text
 
-# emit_diag(rdi = 1-based check_num, rsi = line, rdx = col)
-emit_diag:
+# emit_diag_lc(rdi = 1-based rule_num, rsi = line, rdx = col)
+emit_diag_lc:
     push rbx
     push r12
     mov  r12, qword ptr [DIAG_COUNT]
-    cmp  r12, 256
-    jge  .ed_full
-    # store entry at DIAG_BUF + r12 * 32
-    dec  rdi               # 0-based index
+    cmp  r12, 512
+    jge  .edlc_full
+    dec  rdi
     mov  rax, r12
-    shl  rax, 5            # * 32
+    shl  rax, 5
     lea  rbx, [DIAG_BUF + rax]
     mov  qword ptr [rbx + 0], rdi
     mov  qword ptr [rbx + 8], rsi
@@ -121,47 +299,378 @@ emit_diag:
     mov  qword ptr [rbx + 24], 0
     inc  r12
     mov  qword ptr [DIAG_COUNT], r12
-    # increment error / warning / info counter from CHECKS_TABLE[rdi].severity (+16)
     imul rax, rdi, 56
-    lea  rcx, [CHECKS_TABLE + rax]
-    mov  rcx, qword ptr [rcx + 16]   # sev_ptr
+    mov  rcx, qword ptr [CHECKS_TABLE + rax + 16]
     cmp  byte ptr [rcx], 'e'
-    je   .ed_err
+    je   .edlc_e
     cmp  byte ptr [rcx], 'w'
-    je   .ed_warn
+    je   .edlc_w
     inc  qword ptr [INFO_COUNT]
-    jmp  .ed_full
-.ed_err:
+    jmp  .edlc_full
+.edlc_e:
     inc  qword ptr [ERR_COUNT]
-    jmp  .ed_full
-.ed_warn:
+    jmp  .edlc_full
+.edlc_w:
     inc  qword ptr [WARN_COUNT]
-.ed_full:
+.edlc_full:
     pop  r12
     pop  rbx
     ret
 
-# check_line_pat(rdi=line_ptr, rsi=line_len, rdx=pattern_cstr, rcx=check_num, r8=line_no)
-check_line_pat:
+# emit_diag_tok(rdi = 1-based rule_num, rsi = tok_ptr)
+emit_diag_tok:
+    mov  rax, qword ptr [rsi + 24]
+    mov  edx, eax                  # line
+    shr  rax, 32                   # col
+    push rdx
+    mov  rdx, rax                  # col
+    pop  rsi                       # line
+    jmp  emit_diag_lc
+
+# tok_at(rdi = idx) -> rax = ptr into TOK_BUF
+tok_at:
+    shl  rdi, 5
+    lea  rax, [TOK_BUF + rdi]
+    ret
+
+# copy_tok_str(rdi = tok_ptr, rsi = dst_buf)
+copy_tok_str:
+    push rcx
+    push r8
+    push r9
+    mov  r8, qword ptr [rdi + 8]
+    mov  r9, qword ptr [rdi + 16]
+    cmp  r9, 31
+    jle  .cts_ok
+    mov  r9, 31
+.cts_ok:
+    xor  rcx, rcx
+.cts_l:
+    cmp  rcx, r9
+    jge  .cts_d
+    mov  al, byte ptr [r8 + rcx]
+    mov  byte ptr [rsi + rcx], al
+    inc  rcx
+    jmp  .cts_l
+.cts_d:
+    mov  byte ptr [rsi + rcx], 0
+    pop  r9
+    pop  r8
+    pop  rcx
+    ret
+
+# name_is_sensitive(rdi = ptr, rsi = len) -> eax = 1 or 0
+name_is_sensitive:
+    push rbx
+    push r12
+    mov  rbx, rdi
+    mov  r12, rsi
+    .macro CK_SENS pat
+        mov rdi, rbx
+        mov rsi, r12
+        lea rdx, [\pat]
+        call str_ci_contains_n
+        test eax, eax
+        jnz .ns_yes
+    .endm
+    CK_SENS sn_apikey
+    CK_SENS sn_apikey2
+    CK_SENS sn_secret
+    CK_SENS sn_password
+    CK_SENS sn_passwd
+    CK_SENS sn_pwd
+    CK_SENS sn_token
+    CK_SENS sn_salt
+    CK_SENS sn_jwt
+    CK_SENS sn_hmac
+    CK_SENS sn_privkey
+    CK_SENS sn_cred
+    CK_SENS sn_bearer
+    CK_SENS sn_access
+    CK_SENS sn_auth
+    xor  eax, eax
+    pop  r12
+    pop  rbx
+    ret
+.ns_yes:
+    mov  eax, 1
+    pop  r12
+    pop  rbx
+    ret
+
+# str_is_secret_literal(rdi = ptr, rsi = len) -> eax = 1 or 0
+str_is_secret_literal:
+    push rbx
+    push r12
+    mov  rbx, rdi
+    mov  r12, rsi
+    .macro CK_SP pat
+        mov rdi, rbx
+        mov rsi, r12
+        lea rdx, [\pat]
+        call str_contains_n
+        test rax, rax
+        jnz .sl_yes
+    .endm
+    CK_SP sp_sk
+    CK_SP sp_pk
+    CK_SP sp_akia
+    CK_SP sp_asia
+    CK_SP sp_ghp
+    CK_SP sp_gho
+    CK_SP sp_ghpat
+    CK_SP sp_glpat
+    CK_SP sp_xoxb
+    CK_SP sp_xoxp
+    CK_SP sp_aiza
+    CK_SP sp_jwt
+    CK_SP sp_pem
+    # Heuristic entropy check: len >= 20 and >= 3 char classes (upper, lower, digit, punct)
+    cmp  r12, 20
+    jl   .sl_no
+    xor  rcx, rcx
+    xor  r8d, r8d                  # class mask
+.ent_l:
+    cmp  rcx, r12
+    jge  .ent_done
+    mov  al, byte ptr [rbx + rcx]
+    cmp  al, ' '
+    je   .sl_no                    # normal English sentence has spaces
+    cmp  al, 9
+    je   .sl_no
+    cmp  al, 10
+    je   .sl_no
+    cmp  al, '<'
+    je   .sl_no                    # HTML markup is not a credential literal
+    cmp  al, '>'
+    je   .sl_no
+    cmp  al, 'A'
+    jl   .e_lo
+    cmp  al, 'Z'
+    jg   .e_lo
+    or   r8d, 1
+    jmp  .e_nxt
+.e_lo:
+    cmp  al, 'a'
+    jl   .e_dg
+    cmp  al, 'z'
+    jg   .e_dg
+    or   r8d, 2
+    jmp  .e_nxt
+.e_dg:
+    cmp  al, '0'
+    jl   .e_sym
+    cmp  al, '9'
+    jg   .e_sym
+    or   r8d, 4
+    jmp  .e_nxt
+.e_sym:
+    or   r8d, 8
+.e_nxt:
+    inc  rcx
+    jmp  .ent_l
+.ent_done:
+    xor  eax, eax
+    mov  ecx, r8d
+.cnt_b:
+    test ecx, ecx
+    jz   .cnt_bd
+    mov  edx, ecx
+    and  edx, 1
+    add  eax, edx
+    shr  ecx, 1
+    jmp  .cnt_b
+.cnt_bd:
+    cmp  eax, 3
+    jge  .sl_yes
+.sl_no:
+    xor  eax, eax
+    pop  r12
+    pop  rbx
+    ret
+.sl_yes:
+    mov  eax, 1
+    pop  r12
+    pop  rbx
+    ret
+
+# sym_find(rdi = name_cstr) -> rax = sym_ptr or 0
+sym_find:
+    push rbx
+    push r12
+    mov  r12, rdi
+    xor  rbx, rbx
+.sf_l:
+    cmp  rbx, qword ptr [SYM_COUNT]
+    jge  .sf_no
+    mov  rax, rbx
+    shl  rax, 6
+    lea  rdi, [SYM_TBL + rax]
+    mov  rsi, r12
+    call str_eq
+    test rax, rax
+    jnz  .sf_hit
+    inc  rbx
+    jmp  .sf_l
+.sf_hit:
+    mov  rax, rbx
+    shl  rax, 6
+    lea  rax, [SYM_TBL + rax]
+    pop  r12
+    pop  rbx
+    ret
+.sf_no:
+    xor  rax, rax
+    pop  r12
+    pop  rbx
+    ret
+
+# sym_add(rdi = name_cstr, rsi = flags, rdx = line, rcx = col) -> rax = sym_ptr
+sym_add:
+    push rbx
+    mov  rbx, qword ptr [SYM_COUNT]
+    cmp  rbx, 128
+    jge  .sa_full
+    mov  rax, rbx
+    shl  rax, 6
+    lea  r8, [SYM_TBL + rax]
+    xor  r9, r9
+.sa_cp:
+    mov  r10b, byte ptr [rdi + r9]
+    mov  byte ptr [r8 + r9], r10b
+    test r10b, r10b
+    jz   .sa_m
+    inc  r9
+    cmp  r9, 31
+    jl   .sa_cp
+    mov  byte ptr [r8 + 31], 0
+.sa_m:
+    mov  qword ptr [r8 + 32], rsi
+    mov  qword ptr [r8 + 40], rdx
+    mov  qword ptr [r8 + 48], rcx
+    mov  qword ptr [r8 + 56], 0
+    inc  rbx
+    mov  qword ptr [SYM_COUNT], rbx
+    mov  rax, r8
+    pop  rbx
+    ret
+.sa_full:
+    xor  rax, rax
+    pop  rbx
+    ret
+
+# fn_find(rdi = name_cstr) -> rax = fn_idx or -1
+fn_find:
+    push rbx
+    push r12
+    mov  r12, rdi
+    xor  rbx, rbx
+.ff_l:
+    cmp  rbx, qword ptr [FN_COUNT]
+    jge  .ff_no
+    imul rax, rbx, 96
+    lea  rdi, [FN_TBL + rax]
+    mov  rsi, r12
+    call str_eq
+    test rax, rax
+    jnz  .ff_hit
+    inc  rbx
+    jmp  .ff_l
+.ff_hit:
+    mov  rax, rbx
+    pop  r12
+    pop  rbx
+    ret
+.ff_no:
+    mov  rax, -1
+    pop  r12
+    pop  rbx
+    ret
+
+# add_call_edge(rdi = caller_idx, rsi = callee_idx)
+add_call_edge:
+    test rdi, rdi
+    js   .ace_d
+    test rsi, rsi
+    js   .ace_d
+    cmp  rdi, rsi
+    je   .ace_d
+    mov  rax, qword ptr [EDGE_COUNT]
+    cmp  rax, 256
+    jge  .ace_d
+    shl  rax, 4
+    mov  qword ptr [CALL_EDGES + rax + 0], rdi
+    mov  qword ptr [CALL_EDGES + rax + 8], rsi
+    inc  qword ptr [EDGE_COUNT]
+.ace_d:
+    ret
+
+# record_eff_cap(rdi = eff_bit, rsi = cap_bit, rdx = cap_rule_num, rcx = tok_ptr)
+record_eff_cap:
     push rbx
     push r12
     push r13
-    mov  rbx, rcx          # check_num
-    mov  r12, r8           # line_no
-    call str_contains_n
+    push r14
+    mov  r12, rdi                  # eff_bit
+    mov  r13, rsi                  # cap_bit
+    mov  r14, rdx                  # cap_rule_num
+    mov  rbx, rcx                  # tok_ptr
+    # Update global ACTUAL_EFFS & ACTUAL_CAPS
+    or   qword ptr [ACTUAL_EFFS], r12
+    or   qword ptr [ACTUAL_CAPS], r13
+    # Update current function's actual_effs & check declared capability
+    mov  rax, qword ptr [CUR_FN_IDX]
     test rax, rax
-    jz   .clp_no
-    mov  rdi, rbx
-    mov  rsi, r12
-    mov  rdx, 1
-    call emit_diag
-.clp_no:
+    js   .rec_d
+    imul r8, rax, 96
+    lea  r8, [FN_TBL + r8]
+    or   qword ptr [r8 + 56], r12
+    test r13, r13
+    jz   .rec_d
+    test qword ptr [r8 + 64], r13
+    jnz  .rec_d
+    mov  rdi, r14
+    mov  rsi, rbx
+    call emit_diag_tok
+.rec_d:
+    pop  r14
     pop  r13
     pop  r12
     pop  rbx
     ret
 
-# run_all_checks(rdi = src_buf, rsi = src_len)
+# eff_name_to_bit(rdi = tok_ptr) -> rax = bitmask
+eff_name_to_bit:
+    push rbx
+    mov  rbx, rdi
+    .macro EK name, bit
+        mov rdi, rbx
+        lea rsi, [\name]
+        call tok_eq
+        test eax, eax
+        jnz .eb_\bit
+    .endm
+    EK kw_pure, 1
+    EK kw_net, 8
+    EK kw_proc, 16
+    EK kw_env, 32
+    EK kw_clock, 64
+    EK kw_rand, 128
+    EK kw_alloc, 256
+    xor  rax, rax
+    pop  rbx
+    ret
+.eb_1:   mov rax, EFF_PURE;  pop rbx; ret
+.eb_8:   mov rax, EFF_NET;   pop rbx; ret
+.eb_16:  mov rax, EFF_PROC;  pop rbx; ret
+.eb_32:  mov rax, EFF_ENV;   pop rbx; ret
+.eb_64:  mov rax, EFF_CLOCK; pop rbx; ret
+.eb_128: mov rax, EFF_RAND;  pop rbx; ret
+.eb_256: mov rax, EFF_ALLOC; pop rbx; ret
+
+# ------------------------------------------------------------------
+# Main entry: run_all_checks(rdi = src_buf, rsi = src_len)
+# ------------------------------------------------------------------
 .global run_all_checks
 run_all_checks:
     push rbx
@@ -171,503 +680,1919 @@ run_all_checks:
     push r15
     sub  rsp, 40
 
-    mov  r12, rdi          # src_buf
-    mov  r13, rsi          # src_len
+    # Reset all analyzer state
     mov  qword ptr [DIAG_COUNT], 0
     mov  qword ptr [ERR_COUNT], 0
     mov  qword ptr [WARN_COUNT], 0
     mov  qword ptr [INFO_COUNT], 0
+    mov  qword ptr [ACTUAL_EFFS], 0
+    mov  qword ptr [ACTUAL_CAPS], 0
+    mov  qword ptr [FN_COUNT], 0
+    mov  qword ptr [EDGE_COUNT], 0
+    mov  qword ptr [SYM_COUNT], 0
+    mov  qword ptr [CUR_FN_IDX], -1
+    mov  qword ptr [LAST_DOC_LINE], 0
 
-    # File-level capability & context presence flags (bitmask in [rsp+0])
-    # bit 0: has cap FsRead, 1: FsWrite, 2: Net, 3: Proc, 4: Env, 5: Clock, 6: Rand
-    # bit 7: has Tainted<, 8: has Secret<, 9: has audit_unsafe
-    xor  rax, rax
-    mov  qword ptr [rsp + 0], rax
-    mov  qword ptr [rsp + 8], rax   # prev line had /// doc comment
+    # Step 1: PROPER LEXING (separates comments, strings, doc comments, exact line/col!)
+    call lex_source
+    mov  r13, rax                  # total tokens (incl EOF)
 
-    mov  rdi, r12
-    mov  rsi, r13
-    lea  rdx, [p_cap_fsr]
-    call str_contains_n
-    test rax, rax
-    jz   .f1
-    or   qword ptr [rsp + 0], 1
-.f1:
-    mov  rdi, r12
-    mov  rsi, r13
-    lea  rdx, [p_cap_fsw]
-    call str_contains_n
-    test rax, rax
-    jz   .f2
-    or   qword ptr [rsp + 0], 2
-.f2:
-    mov  rdi, r12
-    mov  rsi, r13
-    lea  rdx, [p_cap_net]
-    call str_contains_n
-    test rax, rax
-    jz   .f3
-    or   qword ptr [rsp + 0], 4
-.f3:
-    mov  rdi, r12
-    mov  rsi, r13
-    lea  rdx, [p_cap_proc]
-    call str_contains_n
-    test rax, rax
-    jz   .f4
-    or   qword ptr [rsp + 0], 8
-.f4:
-    mov  rdi, r12
-    mov  rsi, r13
-    lea  rdx, [p_cap_env]
-    call str_contains_n
-    test rax, rax
-    jz   .f5
-    or   qword ptr [rsp + 0], 16
-.f5:
-    mov  rdi, r12
-    mov  rsi, r13
-    lea  rdx, [p_cap_clk]
-    call str_contains_n
-    test rax, rax
-    jz   .f6
-    or   qword ptr [rsp + 0], 32
-.f6:
-    mov  rdi, r12
-    mov  rsi, r13
-    lea  rdx, [p_cap_rnd]
-    call str_contains_n
-    test rax, rax
-    jz   .f7
-    or   qword ptr [rsp + 0], 64
-.f7:
-    mov  rdi, r12
-    mov  rsi, r13
-    lea  rdx, [p_tainted]
-    call str_contains_n
-    test rax, rax
-    jz   .f8
-    or   qword ptr [rsp + 0], 128
-.f8:
-    mov  rdi, r12
-    mov  rsi, r13
-    lea  rdx, [p_secret]
-    call str_contains_n
-    test rax, rax
-    jz   .f9
-    or   qword ptr [rsp + 0], 256
-.f9:
-    mov  rdi, r12
-    mov  rsi, r13
-    lea  rdx, [p_audit]
-    call str_contains_n
-    test rax, rax
-    jz   .f10
-    or   qword ptr [rsp + 0], 512
-.f10:
+    # Emit lexical hygiene findings (AX001, AX002, AX003) recorded by lexer
+    xor  rbx, rbx
+.emit_lex_l:
+    cmp  rbx, qword ptr [LEX_DIAG_COUNT]
+    jge  .emit_lex_d
+    mov  rax, rbx
+    shl  rax, 4
+    mov  rdi, qword ptr [LEX_DIAG_BUF + rax + 0]
+    mov  rcx, qword ptr [LEX_DIAG_BUF + rax + 8]
+    mov  esi, ecx                  # line
+    shr  rcx, 32
+    mov  rdx, rcx                  # col
+    call emit_diag_lc
+    inc  rbx
+    jmp  .emit_lex_l
+.emit_lex_d:
 
-    # Iterate line by line
-    xor  r14, r14          # byte offset
-    mov  r15, 1            # line number (1-based)
-.line_loop:
-    cmp  r14, r13
-    jge  .done_lines
-    lea  rbx, [r12 + r14]  # line_ptr
-    # find newline
-    xor  rcx, rcx
-.find_nl:
-    mov  rax, r14
-    add  rax, rcx
-    cmp  rax, r13
-    jge  .got_nl
-    cmp  byte ptr [rbx + rcx], 10
-    je   .got_nl
-    inc  rcx
-    jmp  .find_nl
-.got_nl:
-    mov  qword ptr [rsp + 16], rcx   # line_len
-    mov  qword ptr [rsp + 24], r14   # line_start
-
-    # Skip comment-only lines for code rules
-    mov  al, byte ptr [rbx]
-    mov  ah, byte ptr [rbx + 1]
-
-    # AX001: Trailing whitespace
-    test rcx, rcx
-    jz   .skip_ws
-    mov  al, byte ptr [rbx + rcx - 1]
-    cmp  al, ' '
-    je   .emit_001
-    cmp  al, 9
-    jne  .skip_ws
-.emit_001:
-    mov  rdi, 1
-    mov  rsi, r15
-    mov  rdx, rcx
-    call emit_diag
-.skip_ws:
-    mov  rcx, qword ptr [rsp + 16]
-
-    # AX002: Tab indentation
-    mov  rdi, rbx
-    mov  rsi, rcx
-    lea  rdx, [p_tab]
-    mov  rcx, 2
-    mov  r8, r15
-    call check_line_pat
-    mov  rcx, qword ptr [rsp + 16]
-
-    # AX003: Line > 100 chars
-    cmp  rcx, 100
-    jle  .skip_003
-    mov  rdi, 3
-    mov  rsi, r15
-    mov  rdx, 101
-    call emit_diag
-.skip_003:
-    mov  rcx, qword ptr [rsp + 16]
-
-    # Track /// doc comment
-    mov  rdi, rbx
-    mov  rsi, rcx
-    lea  rdx, [p_doc_cmt]
-    call str_contains_n
-    test rax, rax
-    jz   .not_doc
+    # Step 2: Check top-level & collect FN_TBL (Pass 1: functions, relationships, signatures)
+    xor  r12, r12                  # token index
+    mov  qword ptr [rsp + 0], 0    # cur_fn_is_pub
+    mov  qword ptr [rsp + 8], 0    # cur_fn_has_doc
+    mov  qword ptr [rsp + 16], 0   # cur_fn_is_async
+    mov  qword ptr [rsp + 24], 0   # brace_depth
+.p1_tok:
+    cmp  r12, r13
+    jge  .p1_end
+    mov  rdi, r12
+    call tok_at
+    mov  rbx, rax                  # tok
+    mov  rax, qword ptr [rbx + 0]  # kind
+    cmp  rax, 0                    # EOF
+    je   .p1_end
+    cmp  rax, 5                    # TOK_DOC
+    jne  .p1_chk_pub
     mov  qword ptr [rsp + 8], 1
-    jmp  .next_line
-.not_doc:
-    mov  rcx, qword ptr [rsp + 16]
-
-    # Macro for clean per-line checks
-    .macro LC pat, num
-        mov rdi, rbx
-        mov rsi, qword ptr [rsp + 16]
-        lea rdx, [\pat]
-        mov rcx, \num
-        mov r8, r15
-        call check_line_pat
-    .endm
-
-    LC p_dsemi, 6
-    LC p_null, 18
-    LC p_nil, 18
-    LC p_undef, 18
-    LC p_unwrap, 19
-    LC p_div0, 31
-    LC p_mod0, 31
-    LC p_shl64, 33
-    LC p_float_eq, 36
-    LC p_cap_all, 48
-    LC p_cap_root, 48
-    LC p_static_mut, 50
-    LC p_eval, 57
-    LC p_sel_cat, 58
-    LC p_sh_cat, 59
-    LC p_redos1, 60
-    LC p_redos2, 60
-    LC p_sk, 61
-    LC p_akia, 61
-    LC p_ghp, 61
-    LC p_md5, 64
-    LC p_sha1, 64
-    LC p_rc4, 65
-    LC p_des, 65
-    LC p_rand_fast, 66
-    LC p_tls_false, 67
-    LC p_perm777, 70
-    LC p_perm666, 70
-    LC p_pre_false, 81
-    LC p_post_false, 82
-    LC p_pre_true, 83
-    LC p_assert_false, 89
-    LC p_while_true, 95
-    LC p_err_swallow, 100
-    LC p_hashmap, 103
-    LC p_sleep, 109
-
-    # AX027: unsafe without audit_unsafe
+    inc  r12
+    jmp  .p1_tok
+.p1_chk_pub:
+    cmp  qword ptr [rsp + 24], 0
+    jne  .p1_track_br
     mov  rdi, rbx
-    mov  rsi, qword ptr [rsp + 16]
-    lea  rdx, [p_unsafe]
-    call str_contains_n
-    test rax, rax
-    jz   .no_027
-    test qword ptr [rsp + 0], 512
-    jnz  .no_027
-    mov  rdi, 27
-    mov  rsi, r15
-    mov  rdx, 1
-    call emit_diag
-.no_027:
-
-    # AX112: wildcard import use ... .*
+    lea  rsi, [kw_pub]
+    call tok_eq
+    test eax, eax
+    jz   .p1_chk_async
+    mov  qword ptr [rsp + 0], 1
+    inc  r12
+    jmp  .p1_tok
+.p1_chk_async:
     mov  rdi, rbx
-    mov  rsi, qword ptr [rsp + 16]
-    lea  rdx, [p_wildcard_use]
-    call str_contains_n
-    test rax, rax
-    jz   .no_112
+    lea  rsi, [kw_async]
+    call tok_eq
+    test eax, eax
+    jz   .p1_chk_fn
+    mov  qword ptr [rsp + 16], 1
+    inc  r12
+    jmp  .p1_tok
+.p1_chk_fn:
     mov  rdi, rbx
-    mov  rsi, qword ptr [rsp + 16]
-    lea  rdx, [p_dot_star]
-    call str_contains_n
+    lea  rsi, [kw_fn]
+    call tok_eq
+    test eax, eax
+    jz   .p1_track_br
+    # Register function in FN_TBL!
+    mov  r14, qword ptr [FN_COUNT]
+    cmp  r14, 64
+    jge  .p1_skip_fn
+    lea  rdi, [r12 + 1]
+    call tok_at
+    mov  r15, rax                  # fn name tok
+    # AX111: duplicate function declaration
+    mov  rdi, r15
+    lea  rsi, [TMP_TOK_STR]
+    call copy_tok_str
+    lea  rdi, [TMP_TOK_STR]
+    call fn_find
     test rax, rax
-    jz   .no_112
-    mov  rdi, 112
+    js   .p1_fn_new
+    mov  rdi, 111
     mov  rsi, r15
-    mov  rdx, 1
-    call emit_diag
-.no_112:
-
-    # AX041-AX047: capability checks
-    mov  rdi, rbx
-    mov  rsi, qword ptr [rsp + 16]
-    lea  rdx, [p_fs_read]
-    call str_contains_n
-    test rax, rax
-    jz   .no_041
-    test qword ptr [rsp + 0], 1
-    jnz  .ck_053
-    mov  rdi, 41
-    mov  rsi, r15
-    mov  rdx, 1
-    call emit_diag
-.ck_053:
-    test qword ptr [rsp + 0], 128
-    jz   .no_041
-    mov  rdi, 53
-    mov  rsi, r15
-    mov  rdx, 1
-    call emit_diag
-.no_041:
-
-    mov  rdi, rbx
-    mov  rsi, qword ptr [rsp + 16]
-    lea  rdx, [p_fs_write]
-    call str_contains_n
-    test rax, rax
-    jz   .no_042
-    test qword ptr [rsp + 0], 2
-    jnz  .no_042
-    mov  rdi, 42
-    mov  rsi, r15
-    mov  rdx, 1
-    call emit_diag
-.no_042:
-
-    mov  rdi, rbx
-    mov  rsi, qword ptr [rsp + 16]
-    lea  rdx, [p_net_get]
-    call str_contains_n
-    test rax, rax
-    jz   .no_043
-    test qword ptr [rsp + 0], 4
-    jnz  .ck_055
-    mov  rdi, 43
-    mov  rsi, r15
-    mov  rdx, 1
-    call emit_diag
-.ck_055:
-    test qword ptr [rsp + 0], 128
-    jz   .no_043
-    mov  rdi, 55
-    mov  rsi, r15
-    mov  rdx, 1
-    call emit_diag
-.no_043:
-
-    mov  rdi, rbx
-    mov  rsi, qword ptr [rsp + 16]
-    lea  rdx, [p_proc_exec]
-    call str_contains_n
-    test rax, rax
-    jz   .no_044
-    test qword ptr [rsp + 0], 8
-    jnz  .ck_052
-    mov  rdi, 44
-    mov  rsi, r15
-    mov  rdx, 1
-    call emit_diag
-.ck_052:
-    test qword ptr [rsp + 0], 128
-    jz   .no_044
-    mov  rdi, 52
-    mov  rsi, r15
-    mov  rdx, 1
-    call emit_diag
-.no_044:
-
-    mov  rdi, rbx
-    mov  rsi, qword ptr [rsp + 16]
-    lea  rdx, [p_env_get]
-    call str_contains_n
-    test rax, rax
-    jz   .no_045
-    test qword ptr [rsp + 0], 16
-    jnz  .no_045
-    mov  rdi, 45
-    mov  rsi, r15
-    mov  rdx, 1
-    call emit_diag
-.no_045:
-
-    mov  rdi, rbx
-    mov  rsi, qword ptr [rsp + 16]
-    lea  rdx, [p_clock_now]
-    call str_contains_n
-    test rax, rax
-    jz   .no_046
-    test qword ptr [rsp + 0], 32
-    jnz  .no_046
-    mov  rdi, 46
-    mov  rsi, r15
-    mov  rdx, 1
-    call emit_diag
-.no_046:
-
-    mov  rdi, rbx
-    mov  rsi, qword ptr [rsp + 16]
-    lea  rdx, [p_rand_next]
-    call str_contains_n
-    test rax, rax
-    jz   .no_047
-    test qword ptr [rsp + 0], 64
-    jnz  .no_047
-    mov  rdi, 47
-    mov  rsi, r15
-    mov  rdx, 1
-    call emit_diag
-.no_047:
-
-    # AX051 SQLi, AX054 XSS, AX056 Log injection
-    mov  rdi, rbx
-    mov  rsi, qword ptr [rsp + 16]
-    lea  rdx, [p_sql_query]
-    call str_contains_n
-    test rax, rax
-    jz   .no_051
-    test qword ptr [rsp + 0], 128
-    jz   .no_051
-    mov  rdi, 51
-    mov  rsi, r15
-    mov  rdx, 1
-    call emit_diag
-.no_051:
-    mov  rdi, rbx
-    mov  rsi, qword ptr [rsp + 16]
-    lea  rdx, [p_http_html]
-    call str_contains_n
-    test rax, rax
-    jz   .no_054
-    test qword ptr [rsp + 0], 128
-    jz   .no_054
-    mov  rdi, 54
-    mov  rsi, r15
-    mov  rdx, 1
-    call emit_diag
-.no_054:
-    mov  rdi, rbx
-    mov  rsi, qword ptr [rsp + 16]
-    lea  rdx, [p_log_info]
-    call str_contains_n
-    test rax, rax
-    jz   .no_056
-    test qword ptr [rsp + 0], 128
-    jz   .no_056
-    mov  rdi, 56
-    mov  rsi, r15
-    mov  rdx, 1
-    call emit_diag
-.no_056:
-
-    # AX062 Secret leak & AX063 non-const-time secret compare
-    mov  rdi, rbx
-    mov  rsi, qword ptr [rsp + 16]
-    lea  rdx, [p_print_tok]
-    call str_contains_n
-    test rax, rax
-    jz   .no_062
-    test qword ptr [rsp + 0], 256
-    jz   .no_062
-    mov  rdi, 62
-    mov  rsi, r15
-    mov  rdx, 1
-    call emit_diag
-.no_062:
-    mov  rdi, rbx
-    mov  rsi, qword ptr [rsp + 16]
-    lea  rdx, [p_secret_eq]
-    call str_contains_n
-    test rax, rax
-    jz   .no_063
-    test qword ptr [rsp + 0], 256
-    jz   .no_063
-    mov  rdi, 63
-    mov  rsi, r15
-    mov  rdx, 1
-    call emit_diag
-.no_063:
-
-    # AX071 missing eff [...] & AX119 pub fn missing /// doc
-    mov  rdi, rbx
-    mov  rsi, qword ptr [rsp + 16]
-    lea  rdx, [p_pub_fn]
-    call str_contains_n
-    test rax, rax
-    jz   .no_pubfn
+    call emit_diag_tok
+.p1_fn_new:
+    imul rax, r14, 96
+    lea  rdi, [FN_TBL + rax]
+    # Copy name
+    xor  rcx, rcx
+.fnn_cp:
+    mov  r8b, byte ptr [TMP_TOK_STR + rcx]
+    mov  byte ptr [rdi + rcx], r8b
+    test r8b, r8b
+    jz   .fnn_meta
+    inc  rcx
+    jmp  .fnn_cp
+.fnn_meta:
+    mov  rax, qword ptr [r15 + 24]
+    mov  edx, eax
+    shr  rax, 32
+    mov  qword ptr [rdi + 32], rdx   # decl_line
+    mov  qword ptr [rdi + 40], rax   # decl_col
+    mov  qword ptr [rdi + 48], 0     # decl_effs
+    mov  qword ptr [rdi + 56], 0     # actual_effs
+    mov  qword ptr [rdi + 64], 0     # decl_caps
+    xor  rcx, rcx
+    cmp  qword ptr [rsp + 0], 1
+    jne  .fm_doc
+    or   rcx, FN_PUB
+.fm_doc:
     cmp  qword ptr [rsp + 8], 1
-    je   .has_doc_pub
+    jne  .fm_asy
+    or   rcx, FN_HAS_DOC
+.fm_asy:
+    cmp  qword ptr [rsp + 16], 1
+    jne  .fm_sv
+    or   rcx, FN_ASYNC
+.fm_sv:
+    mov  qword ptr [rdi + 72], rcx
+    mov  qword ptr [rdi + 80], 0     # param_taint
+    mov  qword ptr [rdi + 88], 0     # ret_flags
+    # AX119: pub fn missing /// doc comment
+    test rcx, FN_PUB
+    jz   .p1_sig_scan
+    test rcx, FN_HAS_DOC
+    jnz  .p1_sig_scan
+    push rdi
     mov  rdi, 119
     mov  rsi, r15
-    mov  rdx, 1
-    call emit_diag
-.has_doc_pub:
-    # check if this line or next line has eff [
+    call emit_diag_tok
+    pop  rdi
+.p1_sig_scan:
+    # Scan signature tokens until '{' (or ';') to gather cap<X>, eff [...], pre, post, Tainted<>
+    push rdi                         # fn_entry ptr
+    lea  r15, [r12 + 2]              # after fn name
+    xor  r8, r8                      # in_eff_list
+    xor  r9, r9                      # param_idx
+.sig_l:
+    cmp  r15, r13
+    jge  .sig_end
+    mov  rdi, r15
+    call tok_at
+    mov  rbx, rax
     mov  rdi, rbx
-    mov  rsi, qword ptr [rsp + 16]
-    lea  rdx, [p_eff_kw]
-    call str_contains_n
-    test rax, rax
-    jnz  .no_pubfn
-    # look ahead up to 120 bytes for "eff ["
-    mov  rax, r13
-    sub  rax, r14
-    cmp  rax, 160
-    jle  .la_ok
-    mov  rax, 160
-.la_ok:
+    lea  rsi, [p_lbrace]
+    call tok_eq
+    test eax, eax
+    jnz  .sig_end
     mov  rdi, rbx
-    mov  rsi, rax
-    lea  rdx, [p_eff_kw]
-    call str_contains_n
-    test rax, rax
-    jnz  .no_pubfn
-    mov  rdi, 71
-    mov  rsi, r15
-    mov  rdx, 1
-    call emit_diag
-.no_pubfn:
-    # Clear doc flag on non-doc lines
-    mov  rcx, qword ptr [rsp + 16]
-    test rcx, rcx
-    jz   .next_line
-    mov  qword ptr [rsp + 8], 0
-
-.next_line:
-    mov  rcx, qword ptr [rsp + 16]
-    add  r14, rcx
-    cmp  r14, r13
-    jge  .done_lines
-    inc  r14               # skip '\n'
+    lea  rsi, [p_semi]
+    call tok_eq
+    test eax, eax
+    jnz  .sig_end
+    # Check eff [ ... ]
+    mov  rdi, rbx
+    lea  rsi, [kw_eff]
+    call tok_eq
+    test eax, eax
+    jz   .sig_chk_rbr
+    mov  r8, 1
+    mov  rax, qword ptr [rsp]
+    or   qword ptr [rax + 72], FN_HAS_EFF
     inc  r15
-    jmp  .line_loop
+    jmp  .sig_l
+.sig_chk_rbr:
+    test r8, r8
+    jz   .sig_chk_cap
+    mov  rdi, rbx
+    lea  rsi, [p_rbrack]
+    call tok_eq
+    test eax, eax
+    jz   .sig_eff_tok
+    xor  r8, r8
+    inc  r15
+    jmp  .sig_l
+.sig_eff_tok:
+    # Handle io.read / io.write vs single eff token
+    mov  rdi, rbx
+    lea  rsi, [kw_io]
+    call tok_eq
+    test eax, eax
+    jz   .sig_eff_single
+    lea  rdi, [r15 + 2]
+    call tok_at
+    mov  rcx, rax
+    mov  rdi, rcx
+    lea  rsi, [kw_read]
+    call tok_eq
+    test eax, eax
+    jz   .sig_io_w
+    mov  rax, qword ptr [rsp]
+    or   qword ptr [rax + 48], EFF_IO_READ
+    add  r15, 3
+    jmp  .sig_l
+.sig_io_w:
+    mov  rdi, rcx
+    lea  rsi, [kw_write]
+    call tok_eq
+    test eax, eax
+    jz   .sig_nxt
+    mov  rax, qword ptr [rsp]
+    or   qword ptr [rax + 48], EFF_IO_WRITE
+    add  r15, 3
+    jmp  .sig_l
+.sig_eff_single:
+    mov  rdi, rbx
+    call eff_name_to_bit
+    test rax, rax
+    jz   .sig_nxt
+    mov  rcx, qword ptr [rsp]
+    or   qword ptr [rcx + 48], rax
+    inc  r15
+    jmp  .sig_l
+.sig_chk_cap:
+    mov  rdi, rbx
+    lea  rsi, [kw_cap]
+    call tok_eq
+    test eax, eax
+    jz   .sig_chk_taint
+    lea  rdi, [r15 + 1]
+    call tok_at
+    mov  rcx, rax
+    push rcx
+    mov  rdi, rcx
+    lea  rsi, [kw_all]
+    call tok_eq
+    test eax, eax
+    jnz  .sig_bad_cap
+    mov  rdi, qword ptr [rsp]
+    lea  rsi, [kw_root]
+    call tok_eq
+    test eax, eax
+    jz   .sig_cap_ok
+.sig_bad_cap:
+    mov  rdi, 48
+    mov  rsi, qword ptr [rsp]
+    call emit_diag_tok
+.sig_cap_ok:
+    mov  rcx, qword ptr [rsp]
+    pop  rcx
+    mov  rax, qword ptr [rsp]
+    .macro SC name, bit
+        push rax
+        mov rdi, rcx
+        lea rsi, [\name]
+        call tok_eq
+        pop rax
+        test eax, eax
+        jz .scn_\bit
+        or qword ptr [rax + 64], \bit
+    .scn_\bit:
+    .endm
+    SC kw_fsr, CAP_FSR
+    SC kw_fsw, CAP_FSW
+    SC kw_cap_net, CAP_NET
+    SC kw_cap_proc, CAP_PROC
+    SC kw_cap_env, CAP_ENV
+    SC kw_cap_clk, CAP_CLK
+    SC kw_cap_rand, CAP_RAND
+    inc  r15
+    jmp  .sig_l
+.sig_chk_taint:
+    mov  rdi, rbx
+    lea  rsi, [kw_tainted]
+    call tok_eq
+    test eax, eax
+    jz   .sig_chk_pre
+    mov  rax, qword ptr [rsp]
+    or   qword ptr [rax + 80], 1
+.sig_chk_pre:
+    mov  rdi, rbx
+    lea  rsi, [kw_pre]
+    call tok_eq
+    test eax, eax
+    jz   .sig_chk_post
+    mov  rax, qword ptr [rsp]
+    or   qword ptr [rax + 72], FN_HAS_PRE
+.sig_chk_post:
+    mov  rdi, rbx
+    lea  rsi, [kw_post]
+    call tok_eq
+    test eax, eax
+    jz   .sig_nxt
+    mov  rax, qword ptr [rsp]
+    or   qword ptr [rax + 72], FN_HAS_POST
+.sig_nxt:
+    inc  r15
+    jmp  .sig_l
+.sig_end:
+    pop  rdi
+    inc  qword ptr [FN_COUNT]
+    mov  qword ptr [rsp + 0], 0
+    mov  qword ptr [rsp + 8], 0
+    mov  qword ptr [rsp + 16], 0
+.p1_skip_fn:
+    inc  r12
+    jmp  .p1_tok
+.p1_track_br:
+    mov  rdi, rbx
+    lea  rsi, [p_lbrace]
+    call tok_eq
+    test eax, eax
+    jz   .p1_rb
+    inc  qword ptr [rsp + 24]
+    jmp  .p1_reset_mod
+.p1_rb:
+    mov  rdi, rbx
+    lea  rsi, [p_rbrace]
+    call tok_eq
+    test eax, eax
+    jz   .p1_reset_mod
+    cmp  qword ptr [rsp + 24], 0
+    je   .p1_reset_mod
+    dec  qword ptr [rsp + 24]
+.p1_reset_mod:
+    mov  qword ptr [rsp + 0], 0
+    mov  qword ptr [rsp + 8], 0
+    mov  qword ptr [rsp + 16], 0
+    inc  r12
+    jmp  .p1_tok
+.p1_end:
 
-.done_lines:
+    # Check if file contains audit_unsafe
+    mov  qword ptr [IN_MOD_UNSAFE], 0
+    xor  r12, r12
+.au_l:
+    cmp  r12, r13
+    jge  .au_d
+    mov  rdi, r12
+    call tok_at
+    mov  rdi, rax
+    lea  rsi, [kw_audit_uns]
+    call tok_eq
+    test eax, eax
+    jnz  .au_yes
+    inc  r12
+    jmp  .au_l
+.au_yes:
+    mov  qword ptr [IN_MOD_UNSAFE], 1
+.au_d:
+
+    # ------------------------------------------------------------------
+    # Step 3: Deep Token-Stream Pass (ownership, borrows, dataflow taint,
+    # upgraded secret detection, call-graph edges, effects, caps, rules)
+    # ------------------------------------------------------------------
+    xor  r12, r12                  # token index
+    mov  qword ptr [rsp + 24], 0   # brace_depth
+    mov  qword ptr [CUR_FN_IDX], -1
+
+.p2_loop:
+    cmp  r12, r13
+    jge  .p2_end
+    mov  rdi, r12
+    call tok_at
+    mov  rbx, rax                  # current tok
+    mov  r14, qword ptr [rbx + 0]  # kind
+    cmp  r14, 0                    # EOF
+    je   .p2_end
+    cmp  r14, 5                    # skip TOK_DOC in body pass
+    je   .p2_next
+
+    # Track entering a function definition (populate SYM_TBL with params!)
+    cmp  qword ptr [rsp + 24], 0
+    jne  .p2_in_body
+    mov  rdi, rbx
+    lea  rsi, [kw_fn]
+    call tok_eq
+    test eax, eax
+    jz   .p2_top_rules
+    lea  rdi, [r12 + 1]
+    call tok_at
+    lea  rsi, [TMP_TOK_STR]
+    mov  rdi, rax
+    call copy_tok_str
+    lea  rdi, [TMP_TOK_STR]
+    call fn_find
+    mov  qword ptr [CUR_FN_IDX], rax
+    mov  qword ptr [SYM_COUNT], 0
+    mov  qword ptr [LAST_MOVED_TOK], -1
+    # Parse parameters inside (...) to register Tainted<>, Secret<>, cap, copy
+    lea  r15, [r12 + 2]
+.pp_l:
+    cmp  r15, r13
+    jge  .p2_next
+    mov  rdi, r15
+    call tok_at
+    mov  r8, rax
+    mov  rdi, r8
+    lea  rsi, [p_rparen]
+    call tok_eq
+    test eax, eax
+    jnz  .p2_next
+    mov  rdi, r8
+    lea  rsi, [p_colon]
+    call tok_eq
+    test eax, eax
+    jz   .pp_n
+    # param name is at r15 - 1
+    lea  rdi, [r15 - 1]
+    call tok_at
+    push rax
+    mov  rdi, rax
+    lea  rsi, [TMP_TOK_STR]
+    call copy_tok_str
+    # Check type at r15 + 1
+    lea  rdi, [r15 + 1]
+    call tok_at
+    mov  r9, rax
+    mov  r10, SYM_INIT | SYM_PARAM
+    mov  rdi, r9
+    lea  rsi, [kw_tainted]
+    call tok_eq
+    test eax, eax
+    jz   .pp_sec
+    or   r10, SYM_TAINTED
+    jmp  .pp_add
+.pp_sec:
+    mov  rdi, r9
+    lea  rsi, [kw_secret]
+    call tok_eq
+    test eax, eax
+    jz   .pp_cap
+    or   r10, SYM_SECRET
+    jmp  .pp_add
+.pp_cap:
+    mov  rdi, r9
+    lea  rsi, [kw_cap]
+    call tok_eq
+    test eax, eax
+    jz   .pp_copy
+    or   r10, SYM_IS_CAP | SYM_IS_COPY
+    jmp  .pp_add
+.pp_copy:
+    mov  rdi, r9
+    lea  rsi, [kw_i64]
+    call tok_eq
+    test eax, eax
+    jnz  .pp_set_cp
+    mov  rdi, r9
+    lea  rsi, [kw_i32]
+    call tok_eq
+    test eax, eax
+    jnz  .pp_set_cp
+    mov  rdi, r9
+    lea  rsi, [kw_u64]
+    call tok_eq
+    test eax, eax
+    jnz  .pp_set_cp
+    mov  rdi, r9
+    lea  rsi, [kw_f64]
+    call tok_eq
+    test eax, eax
+    jnz  .pp_set_cp
+    mov  rdi, r9
+    lea  rsi, [kw_bool]
+    call tok_eq
+    test eax, eax
+    jnz  .pp_set_cp
+    mov  rdi, r9
+    lea  rsi, [kw_char]
+    call tok_eq
+    test eax, eax
+    jz   .pp_add
+.pp_set_cp:
+    or   r10, SYM_IS_COPY
+.pp_add:
+    pop  rax
+    mov  rcx, qword ptr [rax + 24]
+    mov  edx, ecx
+    shr  rcx, 32
+    lea  rdi, [TMP_TOK_STR]
+    mov  rsi, r10
+    call sym_add
+.pp_n:
+    inc  r15
+    jmp  .pp_l
+
+.p2_top_rules:
+    # AX112: wildcard import `use ... .*`
+    mov  rdi, rbx
+    lea  rsi, [kw_use]
+    call tok_eq
+    test eax, eax
+    jz   .p2_top_st
+    lea  r15, [r12 + 1]
+.wc_l:
+    cmp  r15, r13
+    jge  .p2_next
+    mov  rdi, r15
+    call tok_at
+    mov  r8, rax
+    mov  rdi, r8
+    lea  rsi, [p_semi]
+    call tok_eq
+    test eax, eax
+    jnz  .p2_next
+    mov  rdi, r8
+    lea  rsi, [p_dotstar]
+    call tok_eq
+    test eax, eax
+    jz   .wc_n
+    mov  rdi, 112
+    mov  rsi, r8
+    call emit_diag_tok
+    jmp  .p2_next
+.wc_n:
+    inc  r15
+    jmp  .wc_l
+.p2_top_st:
+    # AX050: static mut
+    mov  rdi, rbx
+    lea  rsi, [kw_static]
+    call tok_eq
+    test eax, eax
+    jz   .p2_br_chk
+    lea  rdi, [r12 + 1]
+    call tok_at
+    mov  rdi, rax
+    lea  rsi, [kw_mut]
+    call tok_eq
+    test eax, eax
+    jz   .p2_br_chk
+    mov  rdi, 50
+    mov  rsi, rbx
+    call emit_diag_tok
+    jmp  .p2_next
+
+.p2_in_body:
+.p2_br_chk:
+    # Track brace depth
+    mov  rdi, rbx
+    lea  rsi, [p_lbrace]
+    call tok_eq
+    test eax, eax
+    jz   .p2_rb
+    inc  qword ptr [rsp + 24]
+    jmp  .p2_next
+.p2_rb:
+    mov  rdi, rbx
+    lea  rsi, [p_rbrace]
+    call tok_eq
+    test eax, eax
+    jz   .p2_tok_checks
+    cmp  qword ptr [rsp + 24], 0
+    je   .p2_next
+    dec  qword ptr [rsp + 24]
+    cmp  qword ptr [rsp + 24], 0
+    jne  .p2_next
+    mov  qword ptr [CUR_FN_IDX], -1
+    jmp  .p2_next
+
+.p2_tok_checks:
+    # 1. Double semicolon ;; (AX006)
+    mov  rdi, rbx
+    lea  rsi, [p_dsemi]
+    call tok_eq
+    test eax, eax
+    jz   .ck_str_rules
+    mov  rdi, 6
+    mov  rsi, rbx
+    call emit_diag_tok
+    jmp  .p2_next
+
+.ck_str_rules:
+    # String literal checks: AX061 secret prefix/entropy, AX060 ReDoS, AX058 SQL concat, AX059 shell concat
+    cmp  qword ptr [rbx + 0], 4    # TOK_STR
+    jne  .ck_ident_rules
+    mov  rdi, qword ptr [rbx + 8]
+    mov  rsi, qword ptr [rbx + 16]
+    call str_is_secret_literal
+    test eax, eax
+    jz   .ck_str_rx
+    mov  rdi, 61
+    mov  rsi, rbx
+    call emit_diag_tok
+.ck_str_rx:
+    mov  rdi, qword ptr [rbx + 8]
+    mov  rsi, qword ptr [rbx + 16]
+    lea  rdx, [p_redos1]
+    call str_contains_n
+    test rax, rax
+    jnz  .em_060
+    mov  rdi, qword ptr [rbx + 8]
+    mov  rsi, qword ptr [rbx + 16]
+    lea  rdx, [p_redos2]
+    call str_contains_n
+    test rax, rax
+    jz   .ck_str_sql
+.em_060:
+    mov  rdi, 60
+    mov  rsi, rbx
+    call emit_diag_tok
+.ck_str_sql:
+    # If next token is '+', check SQL / shell string concatenation
+    lea  rdi, [r12 + 1]
+    call tok_at
+    mov  rdi, rax
+    lea  rsi, [p_plus]
+    call tok_eq
+    test eax, eax
+    jz   .p2_next
+    mov  rdi, qword ptr [rbx + 8]
+    mov  rsi, qword ptr [rbx + 16]
+    lea  rdx, [p_sql_sel]
+    call str_contains_n
+    test rax, rax
+    jnz  .em_058
+    mov  rdi, qword ptr [rbx + 8]
+    mov  rsi, qword ptr [rbx + 16]
+    lea  rdx, [p_sql_ins]
+    call str_contains_n
+    test rax, rax
+    jnz  .em_058
+    mov  rdi, qword ptr [rbx + 8]
+    mov  rsi, qword ptr [rbx + 16]
+    lea  rdx, [p_sql_del]
+    call str_contains_n
+    test rax, rax
+    jnz  .em_058
+    mov  rdi, qword ptr [rbx + 8]
+    mov  rsi, qword ptr [rbx + 16]
+    lea  rdx, [p_sql_upd]
+    call str_contains_n
+    test rax, rax
+    jz   .ck_str_sh
+.em_058:
+    mov  rdi, 58
+    mov  rsi, rbx
+    call emit_diag_tok
+    jmp  .p2_next
+.ck_str_sh:
+    mov  rdi, qword ptr [rbx + 8]
+    mov  rsi, qword ptr [rbx + 16]
+    lea  rdx, [p_sh_c]
+    call str_contains_n
+    test rax, rax
+    jnz  .em_059
+    mov  rdi, qword ptr [rbx + 8]
+    mov  rsi, qword ptr [rbx + 16]
+    lea  rdx, [p_bash_c]
+    call str_contains_n
+    test rax, rax
+    jz   .p2_next
+.em_059:
+    mov  rdi, 59
+    mov  rsi, rbx
+    call emit_diag_tok
+    jmp  .p2_next
+
+.ck_ident_rules:
+    # Numeric checks: AX031 (/ 0, % 0), AX033 (<< 64), AX070 (0o777, 0o666), AX036 (float ==)
+    cmp  qword ptr [rbx + 0], 6    # PUNCT
+    jne  .ck_num_lit
+    mov  rdi, rbx
+    lea  rsi, [p_slash]
+    call tok_eq
+    test eax, eax
+    jnz  .ck_div0
+    mov  rdi, rbx
+    lea  rsi, [p_pct]
+    call tok_eq
+    test eax, eax
+    jz   .ck_shl
+.ck_div0:
+    lea  rdi, [r12 + 1]
+    call tok_at
+    mov  rdi, rax
+    lea  rsi, [p_zero]
+    call tok_eq
+    test eax, eax
+    jz   .p2_next
+    mov  rdi, 31
+    mov  rsi, rbx
+    call emit_diag_tok
+    jmp  .p2_next
+.ck_shl:
+    mov  rdi, rbx
+    lea  rsi, [p_shl]
+    call tok_eq
+    test eax, eax
+    jz   .ck_eq_sec
+    lea  rdi, [r12 + 1]
+    call tok_at
+    mov  rdi, rax
+    lea  rsi, [p_64]
+    call tok_eq
+    test eax, eax
+    jz   .p2_next
+    mov  rdi, 33
+    mov  rsi, rbx
+    call emit_diag_tok
+    jmp  .p2_next
+.ck_eq_sec:
+    # AX063: == or != involving Secret variable
+    mov  rdi, rbx
+    lea  rsi, [p_eqeq]
+    call tok_eq
+    test eax, eax
+    jnz  .do_sec_cmp
+    mov  rdi, rbx
+    lea  rsi, [p_ne]
+    call tok_eq
+    test eax, eax
+    jz   .ck_assign_imm
+.do_sec_cmp:
+    cmp  r12, 0
+    je   .p2_next
+    lea  rdi, [r12 - 1]
+    call tok_at
+    mov  r8, rax
+    cmp  qword ptr [r8 + 0], 1     # ident lhs
+    jne  .sec_cmp_rhs
+    mov  rdi, r8
+    lea  rsi, [TMP_TOK_STR]
+    call copy_tok_str
+    lea  rdi, [TMP_TOK_STR]
+    call sym_find
+    test rax, rax
+    jz   .sec_cmp_rhs
+    test qword ptr [rax + 32], SYM_SECRET
+    jz   .sec_cmp_rhs
+    mov  rdi, 63
+    mov  rsi, rbx
+    call emit_diag_tok
+    jmp  .p2_next
+.sec_cmp_rhs:
+    lea  rdi, [r12 + 1]
+    call tok_at
+    mov  r9, rax
+    cmp  qword ptr [r9 + 0], 1
+    jne  .p2_next
+    mov  rdi, r9
+    lea  rsi, [TMP_TOK_STR]
+    call copy_tok_str
+    lea  rdi, [TMP_TOK_STR]
+    call sym_find
+    test rax, rax
+    jz   .p2_next
+    test qword ptr [rax + 32], SYM_SECRET
+    jz   .p2_next
+    mov  rdi, 63
+    mov  rsi, rbx
+    call emit_diag_tok
+    jmp  .p2_next
+.ck_assign_imm:
+    # AX023 (write to immutable) / AX096 (mutate for-loop var) on `ident = expr`
+    mov  rdi, rbx
+    lea  rsi, [p_eq]
+    call tok_eq
+    test eax, eax
+    jz   .p2_next
+    cmp  r12, 0
+    je   .p2_next
+    lea  rdi, [r12 - 1]
+    call tok_at
+    mov  r8, rax
+    cmp  qword ptr [r8 + 0], 1
+    jne  .p2_next
+    # Skip `let x = ...` (handled by .do_let)
+    cmp  r12, 2
+    jl   .ai_go
+    lea  rdi, [r12 - 2]
+    call tok_at
+    mov  r9, rax
+    mov  rdi, r9
+    lea  rsi, [kw_let]
+    call tok_eq
+    test eax, eax
+    jnz  .p2_next
+    mov  rdi, r9
+    lea  rsi, [kw_mut]
+    call tok_eq
+    test eax, eax
+    jnz  .p2_next
+    # Also skip `: Type =`
+    mov  rdi, r9
+    lea  rsi, [p_colon]
+    call tok_eq
+    test eax, eax
+    jnz  .p2_next
+    cmp  r12, 4
+    jl   .ai_go
+    lea  rdi, [r12 - 4]
+    call tok_at
+    mov  rdi, rax
+    lea  rsi, [p_colon]
+    call tok_eq
+    test eax, eax
+    jnz  .p2_next
+.ai_go:
+    mov  rdi, r8
+    lea  rsi, [TMP_TOK_STR]
+    call copy_tok_str
+    lea  rdi, [TMP_TOK_STR]
+    call sym_find
+    test rax, rax
+    jz   .p2_next
+    test qword ptr [rax + 32], SYM_FOR_VAR
+    jz   .ai_chk_mut
+    mov  rdi, 96
+    mov  rsi, r8
+    call emit_diag_tok
+    jmp  .p2_next
+.ai_chk_mut:
+    test qword ptr [rax + 32], SYM_MUT
+    jnz  .p2_next
+    mov  rdi, 23
+    mov  rsi, r8
+    call emit_diag_tok
+    jmp  .p2_next
+
+.ck_num_lit:
+    cmp  qword ptr [rbx + 0], 3    # TOK_FLOAT
+    jne  .ck_int_lit
+    # AX036: float == or !=
+    lea  rdi, [r12 + 1]
+    call tok_at
+    mov  r8, rax
+    mov  rdi, r8
+    lea  rsi, [p_eqeq]
+    call tok_eq
+    test eax, eax
+    jnz  .em_036
+    mov  rdi, r8
+    lea  rsi, [p_ne]
+    call tok_eq
+    test eax, eax
+    jz   .p2_next
+.em_036:
+    mov  rdi, 36
+    mov  rsi, r8
+    call emit_diag_tok
+    jmp  .p2_next
+.ck_int_lit:
+    cmp  qword ptr [rbx + 0], 2    # TOK_INT
+    jne  .ck_kw_id
+    mov  rdi, rbx
+    lea  rsi, [p_o777]
+    call tok_eq
+    test eax, eax
+    jnz  .em_070
+    mov  rdi, rbx
+    lea  rsi, [p_o666]
+    call tok_eq
+    test eax, eax
+    jz   .p2_next
+.em_070:
+    mov  rdi, 70
+    mov  rsi, rbx
+    call emit_diag_tok
+    jmp  .p2_next
+
+.ck_kw_id:
+    cmp  qword ptr [rbx + 0], 1    # TOK_IDENT
+    jne  .p2_next
+
+    # --- let [mut] name [: Type] [= rhs]; (Ownership, Borrow, Shadowing, Taint, Secret, Uninit!) ---
+    mov  rdi, rbx
+    lea  rsi, [kw_let]
+    call tok_eq
+    test eax, eax
+    jnz  .do_let
+
+    # --- for var in ... (mark loop var immutable) ---
+    mov  rdi, rbx
+    lea  rsi, [kw_for]
+    call tok_eq
+    test eax, eax
+    jz   .ck_kw_rest
+    lea  rdi, [r12 + 1]
+    call tok_at
+    mov  r8, rax
+    mov  rdi, r8
+    lea  rsi, [TMP_TOK_STR]
+    call copy_tok_str
+    mov  rax, qword ptr [r8 + 24]
+    mov  edx, eax
+    shr  rax, 32
+    mov  rcx, rax
+    lea  rdi, [TMP_TOK_STR]
+    mov  rsi, SYM_INIT | SYM_FOR_VAR | SYM_IS_COPY
+    call sym_add
+    jmp  .p2_next
+
+.ck_kw_rest:
+    # AX018: null / nil / undefined
+    mov  rdi, rbx
+    lea  rsi, [kw_null]
+    call tok_eq
+    test eax, eax
+    jnz  .em_018
+    mov  rdi, rbx
+    lea  rsi, [kw_nil]
+    call tok_eq
+    test eax, eax
+    jnz  .em_018
+    mov  rdi, rbx
+    lea  rsi, [kw_undef]
+    call tok_eq
+    test eax, eax
+    jz   .ck_unwrap
+.em_018:
+    mov  rdi, 18
+    mov  rsi, rbx
+    call emit_diag_tok
+    jmp  .p2_next
+
+.ck_unwrap:
+    mov  rdi, rbx
+    lea  rsi, [kw_unwrap]
+    call tok_eq
+    test eax, eax
+    jz   .ck_unsafe
+    mov  rdi, 19
+    mov  rsi, rbx
+    call emit_diag_tok
+    jmp  .p2_next
+
+.ck_unsafe:
+    mov  rdi, rbx
+    lea  rsi, [kw_unsafe]
+    call tok_eq
+    test eax, eax
+    jz   .ck_tls
+    cmp  qword ptr [IN_MOD_UNSAFE], 1
+    je   .p2_next
+    mov  rdi, 27
+    mov  rsi, rbx
+    call emit_diag_tok
+    jmp  .p2_next
+
+.ck_tls:
+    mov  rdi, rbx
+    lea  rsi, [kw_tls_ver]
+    call tok_eq
+    test eax, eax
+    jz   .ck_pre_post
+    lea  rdi, [r12 + 2]
+    call tok_at
+    mov  rdi, rax
+    lea  rsi, [kw_false]
+    call tok_eq
+    test eax, eax
+    jz   .p2_next
+    mov  rdi, 67
+    mov  rsi, rbx
+    call emit_diag_tok
+    jmp  .p2_next
+
+.ck_pre_post:
+    mov  rdi, rbx
+    lea  rsi, [kw_pre]
+    call tok_eq
+    test eax, eax
+    jz   .ck_post_kw
+    lea  rdi, [r12 + 1]
+    call tok_at
+    mov  r8, rax
+    mov  rdi, r8
+    lea  rsi, [kw_false]
+    call tok_eq
+    test eax, eax
+    jz   .pp_t
+    mov  rdi, 81
+    mov  rsi, r8
+    call emit_diag_tok
+    jmp  .p2_next
+.pp_t:
+    mov  rdi, r8
+    lea  rsi, [kw_true]
+    call tok_eq
+    test eax, eax
+    jz   .p2_next
+    mov  rdi, 83
+    mov  rsi, r8
+    call emit_diag_tok
+    jmp  .p2_next
+.ck_post_kw:
+    mov  rdi, rbx
+    lea  rsi, [kw_post]
+    call tok_eq
+    test eax, eax
+    jz   .ck_assert_kw
+    lea  rdi, [r12 + 1]
+    call tok_at
+    mov  r8, rax
+    mov  rdi, r8
+    lea  rsi, [kw_false]
+    call tok_eq
+    test eax, eax
+    jz   .p2_next
+    mov  rdi, 82
+    mov  rsi, r8
+    call emit_diag_tok
+    jmp  .p2_next
+.ck_assert_kw:
+    mov  rdi, rbx
+    lea  rsi, [kw_assert]
+    call tok_eq
+    test eax, eax
+    jz   .ck_while_kw
+    lea  rdi, [r12 + 1]
+    call tok_at
+    mov  r8, rax
+    mov  rdi, r8
+    lea  rsi, [kw_false]
+    call tok_eq
+    test eax, eax
+    jz   .p2_next
+    mov  rdi, 89
+    mov  rsi, r8
+    call emit_diag_tok
+    jmp  .p2_next
+.ck_while_kw:
+    mov  rdi, rbx
+    lea  rsi, [kw_while]
+    call tok_eq
+    test eax, eax
+    jz   .ck_hm
+    lea  rdi, [r12 + 1]
+    call tok_at
+    mov  rdi, rax
+    lea  rsi, [kw_true]
+    call tok_eq
+    test eax, eax
+    jz   .p2_next
+    mov  rdi, 95
+    mov  rsi, rbx
+    call emit_diag_tok
+    jmp  .p2_next
+.ck_hm:
+    mov  rdi, rbx
+    lea  rsi, [kw_hashmap]
+    call tok_eq
+    test eax, eax
+    jz   .ck_err_sw
+    mov  rdi, 103
+    mov  rsi, rbx
+    call emit_diag_tok
+    jmp  .p2_next
+.ck_err_sw:
+    # AX100: Err(_) => {}
+    mov  rdi, rbx
+    lea  rsi, [kw_err_kw]
+    call tok_eq
+    test eax, eax
+    jz   .ck_calls
+    lea  rdi, [r12 + 4]
+    call tok_at
+    mov  rdi, rax
+    lea  rsi, [p_fatarrow]
+    call tok_eq
+    test eax, eax
+    jz   .ck_calls
+    lea  rdi, [r12 + 5]
+    call tok_at
+    mov  rdi, rax
+    lea  rsi, [p_lbrace]
+    call tok_eq
+    test eax, eax
+    jz   .ck_calls
+    lea  rdi, [r12 + 6]
+    call tok_at
+    mov  rdi, rax
+    lea  rsi, [p_rbrace]
+    call tok_eq
+    test eax, eax
+    jz   .ck_calls
+    mov  rdi, 100
+    mov  rsi, rbx
+    call emit_diag_tok
+    jmp  .p2_next
+
+# --- Function & Sink Calls, Capabilities, Effects, Taint, Secrets, Call Graph ---
+.ck_calls:
+    # AX057: eval / exec_code
+    mov  rdi, rbx
+    lea  rsi, [kw_eval]
+    call tok_eq
+    test eax, eax
+    jnz  .em_057
+    mov  rdi, rbx
+    lea  rsi, [kw_exec_code]
+    call tok_eq
+    test eax, eax
+    jz   .ck_sleep
+.em_057:
+    mov  rdi, 57
+    mov  rsi, rbx
+    call emit_diag_tok
+    jmp  .p2_next
+.ck_sleep:
+    mov  rdi, rbx
+    lea  rsi, [kw_sleep]
+    call tok_eq
+    test eax, eax
+    jz   .ck_weak_crypto
+    lea  rdi, [r12 + 2]
+    call tok_at
+    cmp  qword ptr [rax + 0], 2    # TOK_INT
+    jne  .p2_next
+    mov  rdi, 109
+    mov  rsi, rbx
+    call emit_diag_tok
+    jmp  .p2_next
+.ck_weak_crypto:
+    mov  rdi, rbx
+    lea  rsi, [kw_md5]
+    call tok_eq
+    test eax, eax
+    jnz  .em_064
+    mov  rdi, rbx
+    lea  rsi, [kw_sha1]
+    call tok_eq
+    test eax, eax
+    jnz  .em_064
+    mov  rdi, rbx
+    lea  rsi, [kw_crc32]
+    call tok_eq
+    test eax, eax
+    jz   .ck_cipher
+.em_064:
+    mov  rdi, 64
+    mov  rsi, rbx
+    call emit_diag_tok
+    jmp  .p2_next
+.ck_cipher:
+    mov  rdi, rbx
+    lea  rsi, [kw_rc4]
+    call tok_eq
+    test eax, eax
+    jnz  .em_065
+    mov  rdi, rbx
+    lea  rsi, [kw_des]
+    call tok_eq
+    test eax, eax
+    jnz  .em_065
+    mov  rdi, rbx
+    lea  rsi, [kw_aes_ecb]
+    call tok_eq
+    test eax, eax
+    jz   .ck_print_call
+.em_065:
+    mov  rdi, 65
+    mov  rsi, rbx
+    call emit_diag_tok
+    jmp  .p2_next
+
+.ck_print_call:
+    # print(...) / println(...)
+    mov  rdi, rbx
+    lea  rsi, [kw_print]
+    call tok_eq
+    test eax, eax
+    jnz  .do_print_eff
+    mov  rdi, rbx
+    lea  rsi, [kw_println]
+    call tok_eq
+    test eax, eax
+    jz   .ck_ns_call
+.do_print_eff:
+    mov  rdi, EFF_IO_WRITE
+    xor  rsi, rsi
+    xor  rdx, rdx
+    mov  rcx, rbx
+    call record_eff_cap
+    # Check AX062: printing a Secret variable!
+    lea  rdi, [r12 + 2]
+    call tok_at
+    mov  r8, rax
+    cmp  qword ptr [r8 + 0], 1
+    jne  .p2_next
+    mov  rdi, r8
+    lea  rsi, [TMP_TOK_STR]
+    call copy_tok_str
+    lea  rdi, [TMP_TOK_STR]
+    call sym_find
+    test rax, rax
+    jz   .p2_next
+    test qword ptr [rax + 32], SYM_SECRET
+    jz   .p2_next
+    mov  rdi, 62
+    mov  rsi, r8
+    call emit_diag_tok
+    jmp  .p2_next
+
+.ck_ns_call:
+    # Namespaced call: mod . method ( arg ... )
+    lea  rdi, [r12 + 1]
+    call tok_at
+    mov  rdi, rax
+    lea  rsi, [p_dot]
+    call tok_eq
+    test eax, eax
+    jz   .ck_user_call
+    lea  rdi, [r12 + 2]
+    call tok_at
+    mov  r15, rax                  # method tok
+    lea  rdi, [r12 + 4]
+    call tok_at
+    mov  r9, rax                   # first arg tok (if '(' is at +3)
+    # Check fs.read / fs.open / fs.write
+    mov  rdi, rbx
+    lea  rsi, [kw_fs]
+    call tok_eq
+    test eax, eax
+    jz   .ns_net
+    mov  rdi, r15
+    lea  rsi, [kw_read]
+    call tok_eq
+    test eax, eax
+    jnz  .ns_fsr
+    mov  rdi, r15
+    lea  rsi, [kw_open]
+    call tok_eq
+    test eax, eax
+    jz   .ns_fsw
+.ns_fsr:
+    mov  rdi, EFF_IO_READ
+    mov  rsi, CAP_FSR
+    mov  rdx, 41
+    mov  rcx, rbx
+    call record_eff_cap
+    mov  rdi, r9
+    mov  rsi, 53                   # AX053 path traversal
+    call check_arg_taint
+    jmp  .p2_next
+.ns_fsw:
+    mov  rdi, r15
+    lea  rsi, [kw_write]
+    call tok_eq
+    test eax, eax
+    jz   .p2_next
+    mov  rdi, EFF_IO_WRITE
+    mov  rsi, CAP_FSW
+    mov  rdx, 42
+    mov  rcx, rbx
+    call record_eff_cap
+    mov  rdi, r9
+    mov  rsi, 53
+    call check_arg_taint
+    jmp  .p2_next
+.ns_net:
+    mov  rdi, rbx
+    lea  rsi, [kw_net]
+    call tok_eq
+    test eax, eax
+    jnz  .ns_is_net
+    mov  rdi, rbx
+    lea  rsi, [kw_http]
+    call tok_eq
+    test eax, eax
+    jz   .ns_proc
+    mov  rdi, r15
+    lea  rsi, [kw_html]
+    call tok_eq
+    test eax, eax
+    jz   .ns_is_net
+    mov  rdi, EFF_IO_WRITE
+    xor  rsi, rsi
+    xor  rdx, rdx
+    mov  rcx, rbx
+    call record_eff_cap
+    mov  rdi, r9
+    mov  rsi, 54                   # AX054 XSS
+    call check_arg_taint
+    jmp  .p2_next
+.ns_is_net:
+    mov  rdi, EFF_NET
+    mov  rsi, CAP_NET
+    mov  rdx, 43
+    mov  rcx, rbx
+    call record_eff_cap
+    mov  rdi, r9
+    mov  rsi, 55                   # AX055 SSRF
+    call check_arg_taint
+    jmp  .p2_next
+.ns_proc:
+    mov  rdi, rbx
+    lea  rsi, [kw_proc]
+    call tok_eq
+    test eax, eax
+    jz   .ns_sql
+    mov  rdi, EFF_PROC
+    mov  rsi, CAP_PROC
+    mov  rdx, 44
+    mov  rcx, rbx
+    call record_eff_cap
+    mov  rdi, r9
+    mov  rsi, 52                   # AX052 CMDi
+    call check_arg_taint
+    jmp  .p2_next
+.ns_sql:
+    mov  rdi, rbx
+    lea  rsi, [kw_sql]
+    call tok_eq
+    test eax, eax
+    jz   .ns_env
+    mov  rdi, EFF_IO_READ
+    xor  rsi, rsi
+    xor  rdx, rdx
+    mov  rcx, rbx
+    call record_eff_cap
+    mov  rdi, r9
+    mov  rsi, 51                   # AX051 SQLi
+    call check_arg_taint
+    jmp  .p2_next
+.ns_env:
+    mov  rdi, rbx
+    lea  rsi, [kw_env]
+    call tok_eq
+    test eax, eax
+    jz   .ns_clk
+    mov  rdi, EFF_ENV
+    mov  rsi, CAP_ENV
+    mov  rdx, 45
+    mov  rcx, rbx
+    call record_eff_cap
+    jmp  .p2_next
+.ns_clk:
+    mov  rdi, rbx
+    lea  rsi, [kw_clock]
+    call tok_eq
+    test eax, eax
+    jz   .ns_rand
+    mov  rdi, EFF_CLOCK
+    mov  rsi, CAP_CLK
+    mov  rdx, 46
+    mov  rcx, rbx
+    call record_eff_cap
+    jmp  .p2_next
+.ns_rand:
+    mov  rdi, rbx
+    lea  rsi, [kw_rand]
+    call tok_eq
+    test eax, eax
+    jz   .ns_log
+    mov  rdi, EFF_RAND
+    mov  rsi, CAP_RAND
+    mov  rdx, 47
+    mov  rcx, rbx
+    call record_eff_cap
+    mov  rdi, r15
+    lea  rsi, [kw_fast]
+    call tok_eq
+    test eax, eax
+    jz   .p2_next
+    mov  rdi, 66
+    mov  rsi, r15
+    call emit_diag_tok
+    jmp  .p2_next
+.ns_log:
+    mov  rdi, rbx
+    lea  rsi, [kw_log]
+    call tok_eq
+    test eax, eax
+    jz   .p2_next
+    mov  rdi, EFF_IO_WRITE
+    xor  rsi, rsi
+    xor  rdx, rdx
+    mov  rcx, rbx
+    call record_eff_cap
+    mov  rdi, r9
+    mov  rsi, 56                   # AX056 log injection
+    call check_arg_taint
+    # Also AX062 secret leak via log
+    cmp  qword ptr [r9 + 0], 1
+    jne  .p2_next
+    mov  rdi, r9
+    lea  rsi, [TMP_TOK_STR]
+    call copy_tok_str
+    lea  rdi, [TMP_TOK_STR]
+    call sym_find
+    test rax, rax
+    jz   .p2_next
+    test qword ptr [rax + 32], SYM_SECRET
+    jz   .p2_next
+    mov  rdi, 62
+    mov  rsi, r9
+    call emit_diag_tok
+    jmp  .p2_next
+
+.ck_user_call:
+    # Standalone clock_ns()
+    mov  rdi, rbx
+    lea  rsi, [kw_clock_ns]
+    call tok_eq
+    test eax, eax
+    jz   .ck_cg_edge
+    mov  rdi, EFF_CLOCK
+    mov  rsi, CAP_CLK
+    mov  rdx, 46
+    mov  rcx, rbx
+    call record_eff_cap
+    jmp  .p2_next
+.ck_cg_edge:
+    # Record call-graph edge if `ident (` matches a known user function!
+    lea  rdi, [r12 + 1]
+    call tok_at
+    mov  rdi, rax
+    lea  rsi, [p_lparen]
+    call tok_eq
+    test eax, eax
+    jz   .ck_sym_use
+    mov  rdi, rbx
+    lea  rsi, [TMP_TOK_STR]
+    call copy_tok_str
+    lea  rdi, [TMP_TOK_STR]
+    call fn_find
+    test rax, rax
+    js   .p2_next
+    mov  rdi, qword ptr [CUR_FN_IDX]
+    mov  rsi, rax
+    call add_call_edge
+    jmp  .p2_next
+
+.ck_sym_use:
+    # Check AX030 (uninitialized read) & AX021 (use after move)
+    cmp  qword ptr [CUR_FN_IDX], 0
+    jl   .p2_next
+    mov  rdi, rbx
+    lea  rsi, [TMP_TOK_STR]
+    call copy_tok_str
+    lea  rdi, [TMP_TOK_STR]
+    call sym_find
+    test rax, rax
+    jz   .p2_next
+    mov  r8, rax
+    test qword ptr [r8 + 32], SYM_INIT
+    jnz  .su_moved
+    mov  rdi, 30
+    mov  rsi, rbx
+    call emit_diag_tok
+    jmp  .p2_next
+.su_moved:
+    test qword ptr [r8 + 32], SYM_MOVED
+    jz   .p2_next
+    cmp  r12, qword ptr [LAST_MOVED_TOK]
+    je   .p2_next
+    mov  rdi, 21
+    mov  rsi, rbx
+    call emit_diag_tok
+    jmp  .p2_next
+
+# --- Handle `let [mut] name [: Type] [= expr]` ---
+.do_let:
+    lea  r15, [r12 + 1]
+    xor  r8, r8                    # sym flags
+    mov  rdi, r15
+    call tok_at
+    mov  r9, rax
+    mov  rdi, r9
+    lea  rsi, [kw_mut]
+    call tok_eq
+    test eax, eax
+    jz   .dl_name
+    or   r8, SYM_MUT
+    inc  r15
+    mov  rdi, r15
+    call tok_at
+    mov  r9, rax
+.dl_name:
+    push r8
+    push r9                        # name tok
+    mov  rdi, r9
+    lea  rsi, [TMP_TOK_STR]
+    call copy_tok_str
+    # AX116: shadowing check
+    lea  rdi, [TMP_TOK_STR]
+    call sym_find
+    test rax, rax
+    jz   .dl_no_sh
+    mov  rdi, 116
+    mov  rsi, qword ptr [rsp]
+    call emit_diag_tok
+.dl_no_sh:
+    # Sensitive variable-name heuristic (secret/password/token/api_key/salt/jwt/hmac/...)
+    mov  r9, qword ptr [rsp]
+    mov  rdi, qword ptr [r9 + 8]
+    mov  rsi, qword ptr [r9 + 16]
+    call name_is_sensitive
+    test eax, eax
+    jz   .dl_scan_decl
+    or   qword ptr [rsp + 8], SYM_SECRET
+.dl_scan_decl:
+    # Advance past optional `: Type` and find `=` or `;`
+    inc  r15
+    xor  r10, r10                  # saw_eq
+.dl_scan:
+    cmp  r15, r13
+    jge  .dl_commit
+    mov  rdi, r15
+    call tok_at
+    mov  r9, rax
+    mov  rdi, r9
+    lea  rsi, [p_semi]
+    call tok_eq
+    test eax, eax
+    jnz  .dl_commit
+    mov  rdi, r9
+    lea  rsi, [p_eq]
+    call tok_eq
+    test eax, eax
+    jnz  .dl_got_eq
+    # Check type annotations before '='
+    mov  rdi, r9
+    lea  rsi, [kw_tainted]
+    call tok_eq
+    test eax, eax
+    jz   .dl_t_sec
+    or   qword ptr [rsp + 8], SYM_TAINTED
+    jmp  .dl_sn
+.dl_t_sec:
+    mov  rdi, r9
+    lea  rsi, [kw_secret]
+    call tok_eq
+    test eax, eax
+    jz   .dl_t_cp
+    or   qword ptr [rsp + 8], SYM_SECRET
+    jmp  .dl_sn
+.dl_t_cp:
+    mov  rdi, r9
+    lea  rsi, [kw_i64]
+    call tok_eq
+    test eax, eax
+    jnz  .dl_set_cp
+    mov  rdi, r9
+    lea  rsi, [kw_bool]
+    call tok_eq
+    test eax, eax
+    jnz  .dl_set_cp
+    mov  rdi, r9
+    lea  rsi, [kw_f64]
+    call tok_eq
+    test eax, eax
+    jz   .dl_sn
+.dl_set_cp:
+    or   qword ptr [rsp + 8], SYM_IS_COPY
+.dl_sn:
+    inc  r15
+    jmp  .dl_scan
+
+.dl_got_eq:
+    or   qword ptr [rsp + 8], SYM_INIT
+    lea  rdi, [r15 + 1]
+    call tok_at
+    mov  r9, rax                   # rhs first tok
+    # If sensitive var name initialized to string literal -> AX061!
+    cmp  qword ptr [r9 + 0], 4     # TOK_STR
+    jne  .dl_rhs_id
+    test qword ptr [rsp + 8], SYM_SECRET
+    jz   .dl_commit
+    cmp  qword ptr [r9 + 16], 4    # len >= 4
+    jl   .dl_commit
+    mov  rdi, 61
+    mov  rsi, r9
+    call emit_diag_tok
+    jmp  .dl_commit
+
+.dl_rhs_id:
+    # Check borrows: `ref x` / `mutref x`
+    mov  rdi, r9
+    lea  rsi, [kw_ref]
+    call tok_eq
+    test eax, eax
+    jnz  .dl_imm_bor
+    mov  rdi, r9
+    lea  rsi, [kw_mutref]
+    call tok_eq
+    test eax, eax
+    jnz  .dl_mut_bor
+    # Check sanitizers (clear taint!)
+    mov  rdi, r9
+    lea  rsi, [kw_san_sql]
+    call tok_eq
+    test eax, eax
+    jnz  .dl_clear_taint
+    mov  rdi, r9
+    lea  rsi, [kw_san_cmd]
+    call tok_eq
+    test eax, eax
+    jnz  .dl_clear_taint
+    mov  rdi, r9
+    lea  rsi, [kw_san_path]
+    call tok_eq
+    test eax, eax
+    jnz  .dl_clear_taint
+    mov  rdi, r9
+    lea  rsi, [kw_esc_html]
+    call tok_eq
+    test eax, eax
+    jnz  .dl_clear_taint
+    mov  rdi, r9
+    lea  rsi, [kw_san_url]
+    call tok_eq
+    test eax, eax
+    jnz  .dl_clear_taint
+    mov  rdi, r9
+    lea  rsi, [kw_san_log]
+    call tok_eq
+    test eax, eax
+    jnz  .dl_clear_taint
+    # Check alias propagation: `let b = a;` (propagates TAINT, SECRET, and MOVE for non-copy!)
+    cmp  qword ptr [r9 + 0], 1
+    jne  .dl_commit
+    mov  rdi, r9
+    lea  rsi, [TMP_TOK_STR2]
+    call copy_tok_str
+    lea  rdi, [TMP_TOK_STR2]
+    call sym_find
+    test rax, rax
+    jnz  .dl_rhs_sym_hit
+    # Not a local var: check if it's a call `helper(arg)` or `env.get(...)` / `net.get(...)`
+    mov  rdi, r9
+    lea  rsi, [kw_env]
+    call tok_eq
+    test eax, eax
+    jnz  .dl_mark_src_taint
+    mov  rdi, r9
+    lea  rsi, [kw_net]
+    call tok_eq
+    test eax, eax
+    jnz  .dl_mark_src_taint
+    # Check `ident(arg0, ...)` — propagate taint/secret from any argument!
+    lea  rdi, [r15 + 2]
+    call tok_at
+    mov  rdi, rax
+    lea  rsi, [p_lparen]
+    call tok_eq
+    test eax, eax
+    jz   .dl_commit
+    lea  r10, [r15 + 3]            # first arg token index
+.dl_arg_l:
+    cmp  r10, r13
+    jge  .dl_commit
+    mov  rdi, r10
+    call tok_at
+    mov  r11, rax
+    mov  rdi, r11
+    lea  rsi, [p_rparen]
+    call tok_eq
+    test eax, eax
+    jnz  .dl_commit
+    mov  rdi, r11
+    lea  rsi, [p_semi]
+    call tok_eq
+    test eax, eax
+    jnz  .dl_commit
+    cmp  qword ptr [r11 + 0], 1    # TOK_IDENT
+    jne  .dl_arg_n
+    mov  rdi, r11
+    lea  rsi, [TMP_TOK_STR2]
+    call copy_tok_str
+    lea  rdi, [TMP_TOK_STR2]
+    call sym_find
+    test rax, rax
+    jz   .dl_arg_n
+    test qword ptr [rax + 32], SYM_TAINTED
+    jz   .dl_arg_sec
+    or   qword ptr [rsp + 8], SYM_TAINTED
+.dl_arg_sec:
+    test qword ptr [rax + 32], SYM_SECRET
+    jz   .dl_arg_n
+    or   qword ptr [rsp + 8], SYM_SECRET
+.dl_arg_n:
+    inc  r10
+    jmp  .dl_arg_l
+.dl_mark_src_taint:
+    or   qword ptr [rsp + 8], SYM_TAINTED
+    jmp  .dl_commit
+.dl_rhs_sym_hit:
+    mov  r10, rax                  # rhs sym
+    mov  r11, qword ptr [r10 + 32]
+    test r11, SYM_TAINTED
+    jz   .dl_pr_sec
+    or   qword ptr [rsp + 8], SYM_TAINTED
+.dl_pr_sec:
+    test r11, SYM_SECRET
+    jz   .dl_pr_mv
+    or   qword ptr [rsp + 8], SYM_SECRET
+.dl_pr_mv:
+    # Check if next tok after rhs ident is `;` (pure move of non-copy value!)
+    lea  rdi, [r15 + 2]
+    call tok_at
+    mov  rdi, rax
+    lea  rsi, [p_semi]
+    call tok_eq
+    test eax, eax
+    jz   .dl_commit
+    test r11, SYM_IS_COPY
+    jnz  .dl_commit
+    test r11, SYM_MOVED
+    jz   .dl_mark_moved
+    # Already moved -> AX022 double move!
+    lea  rax, [r15 + 1]
+    mov  qword ptr [LAST_MOVED_TOK], rax
+    mov  rdi, 22
+    mov  rsi, r9
+    call emit_diag_tok
+    jmp  .dl_commit
+.dl_mark_moved:
+    or   qword ptr [r10 + 32], SYM_MOVED
+    inc  qword ptr [r10 + 56]
+    lea  rax, [r15 + 1]
+    mov  qword ptr [LAST_MOVED_TOK], rax
+    jmp  .dl_commit
+
+.dl_clear_taint:
+    and  qword ptr [rsp + 8], ~SYM_TAINTED
+    jmp  .dl_commit
+
+.dl_imm_bor:
+    lea  rdi, [r15 + 2]
+    call tok_at
+    mov  r10, rax
+    mov  rdi, r10
+    lea  rsi, [TMP_TOK_STR2]
+    call copy_tok_str
+    lea  rdi, [TMP_TOK_STR2]
+    call sym_find
+    test rax, rax
+    jz   .dl_commit
+    test qword ptr [rax + 32], SYM_MUT_BOR
+    jz   .dl_set_imm
+    push rax
+    mov  rdi, 24
+    mov  rsi, r9
+    call emit_diag_tok
+    pop  rax
+.dl_set_imm:
+    or   qword ptr [rax + 32], SYM_IMM_BOR
+    jmp  .dl_commit
+
+.dl_mut_bor:
+    lea  rdi, [r15 + 2]
+    call tok_at
+    mov  r10, rax
+    mov  rdi, r10
+    lea  rsi, [TMP_TOK_STR2]
+    call copy_tok_str
+    lea  rdi, [TMP_TOK_STR2]
+    call sym_find
+    test rax, rax
+    jz   .dl_commit
+    test qword ptr [rax + 32], SYM_IMM_BOR
+    jz   .dl_mb2
+    push rax
+    mov  rdi, 24
+    mov  rsi, r9
+    call emit_diag_tok
+    pop  rax
+.dl_mb2:
+    test qword ptr [rax + 32], SYM_MUT_BOR
+    jz   .dl_set_mut
+    push rax
+    mov  rdi, 25
+    mov  rsi, r9
+    call emit_diag_tok
+    pop  rax
+.dl_set_mut:
+    or   qword ptr [rax + 32], SYM_MUT_BOR
+
+.dl_commit:
+    pop  r9                        # name tok
+    pop  r8                        # flags
+    mov  rax, qword ptr [r9 + 24]
+    mov  edx, eax
+    shr  rax, 32
+    mov  rcx, rax
+    lea  rdi, [TMP_TOK_STR]
+    mov  rsi, r8
+    call sym_add
+    jmp  .p2_next
+
+.p2_next:
+    inc  r12
+    jmp  .p2_loop
+.p2_end:
+
+    # ------------------------------------------------------------------
+    # Step 4: Fixed-point Call-Graph Effect Propagation (8 rounds!)
+    # ------------------------------------------------------------------
+    mov  r15, 8
+.prop_round:
+    xor  rbx, rbx
+.prop_edge:
+    cmp  rbx, qword ptr [EDGE_COUNT]
+    jge  .prop_next
+    mov  rax, rbx
+    shl  rax, 4
+    mov  rdi, qword ptr [CALL_EDGES + rax + 0]   # caller
+    mov  rsi, qword ptr [CALL_EDGES + rax + 8]   # callee
+    imul rcx, rdi, 96
+    imul rdx, rsi, 96
+    mov  r8, qword ptr [FN_TBL + rdx + 56]       # callee actual_effs
+    or   qword ptr [FN_TBL + rcx + 56], r8       # propagate to caller!
+    inc  rbx
+    jmp  .prop_edge
+.prop_next:
+    dec  r15
+    jnz  .prop_round
+
+    # ------------------------------------------------------------------
+    # Step 5: Enforce Declared vs. Actual Effect Boundaries (AX071-AX075)
+    # ------------------------------------------------------------------
+    xor  rbx, rbx
+.ef_loop:
+    cmp  rbx, qword ptr [FN_COUNT]
+    jge  .ef_done
+    imul rax, rbx, 96
+    lea  r12, [FN_TBL + rax]
+    mov  r8, qword ptr [r12 + 48]   # decl_effs
+    mov  r9, qword ptr [r12 + 56]   # actual_effs
+    mov  r10, qword ptr [r12 + 72]  # flags
+    mov  r14, qword ptr [r12 + 32]  # line
+    mov  r15, qword ptr [r12 + 40]  # col
+
+    # AX071: missing eff [...] annotation on ANY function!
+    test r10, FN_HAS_EFF
+    jnz  .ef_chk_conflict
+    mov  rdi, 71
+    mov  rsi, r14
+    mov  rdx, r15
+    call emit_diag_lc
+    # Even if missing eff [...], report undeclared actual IO effects as AX073!
+    test r9, EFF_IMPURE_MASK
+    jz   .ef_next
+    mov  rdi, 73
+    mov  rsi, r14
+    mov  rdx, r15
+    call emit_diag_lc
+    jmp  .ef_next
+
+.ef_chk_conflict:
+    # AX075: pure combined with impure in eff [...]
+    test r8, EFF_PURE
+    jz   .ef_chk_undecl
+    test r8, EFF_IMPURE_MASK
+    jz   .ef_chk_pure_call
+    mov  rdi, 75
+    mov  rsi, r14
+    mov  rdx, r15
+    call emit_diag_lc
+.ef_chk_pure_call:
+    # AX072: eff [pure] function performs side effects (direct OR transitive via call graph!)
+    test r9, EFF_IMPURE_MASK
+    jz   .ef_next
+    mov  rdi, 72
+    mov  rsi, r14
+    mov  rdx, r15
+    call emit_diag_lc
+    jmp  .ef_next
+
+.ef_chk_undecl:
+    # AX073: actual_effs contains an effect omitted from decl_effs!
+    mov  rax, r9
+    and  rax, EFF_IMPURE_MASK
+    not  r8
+    test rax, r8
+    jz   .ef_next
+    mov  rdi, 73
+    mov  rsi, r14
+    mov  rdx, r15
+    call emit_diag_lc
+
+.ef_next:
+    inc  rbx
+    jmp  .ef_loop
+.ef_done:
+
     add  rsp, 40
     pop  r15
     pop  r14
     pop  r13
+    pop  r12
+    pop  rbx
+    ret
+
+# check_arg_taint(rdi = arg_tok_ptr, rsi = rule_num)
+check_arg_taint:
+    push rbx
+    push r12
+    mov  rbx, rdi
+    mov  r12, rsi
+    cmp  qword ptr [rbx + 0], 1    # TOK_IDENT
+    jne  .cat_done
+    mov  rdi, rbx
+    lea  rsi, [TMP_TOK_STR]
+    call copy_tok_str
+    lea  rdi, [TMP_TOK_STR]
+    call sym_find
+    test rax, rax
+    jz   .cat_done
+    test qword ptr [rax + 32], SYM_TAINTED
+    jz   .cat_done
+    mov  rdi, r12
+    mov  rsi, rbx
+    call emit_diag_tok
+.cat_done:
     pop  r12
     pop  rbx
     ret

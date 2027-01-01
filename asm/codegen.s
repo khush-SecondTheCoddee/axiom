@@ -200,6 +200,88 @@ pass2_avx2_kernel:
     vzeroupper
 pass2_avx2_kernel_end:
 
+# Runtime Intel-official AVX2 + OSXSAVE + XGETBV(0) check.
+# Returns eax=1 if AVX2 is safe to execute, else eax=0 (triggers baseline x86-64-v1 fallback).
+cpuid_avx2_detect:
+    push rbx
+    push rcx
+    push rdx
+    mov  eax, 1
+    xor  ecx, ecx
+    cpuid
+    and  ecx, 0x18000000                # OSXSAVE (27) | AVX (28)
+    cmp  ecx, 0x18000000
+    jne  .cad_no
+    xor  ecx, ecx
+    xgetbv
+    and  eax, 6                         # XMM (1) | YMM (2) OS state enabled
+    cmp  eax, 6
+    jne  .cad_no
+    mov  eax, 7
+    xor  ecx, ecx
+    cpuid
+    test ebx, 32                        # EBX bit 5 = AVX2
+    jz   .cad_no
+    mov  eax, 1
+    jmp  .cad_done
+.cad_no:
+    xor  eax, eax
+.cad_done:
+    pop  rdx
+    pop  rcx
+    pop  rbx
+    ret
+cpuid_avx2_detect_end:
+
+# Baseline x86-64-v1 fallback for CPUs without AVX2 (Intel 2004-2012, AMD 2003-2014, non-AVX2 VMs).
+# Same interface as pass2_avx2_kernel: r12=acc_init, r13=mod, r14=step8, r15=oct_count, [rsp..rsp+56]=r0..r7.
+# Outputs updated r12 and next scalar remainder in r8.
+pass1_oct_fallback:
+    test r15, r15
+    jz   .pof_done
+    mov  r8, qword ptr [rsp + 0]
+.pof_body:
+    xor  rbx, rbx
+.pof_lane:
+    mov  rax, qword ptr [rsp + rbx]
+    add  r12, rax
+    add  rax, r14
+    mov  rsi, rax
+    sub  rsi, r13
+    cmovge rax, rsi
+    mov  qword ptr [rsp + rbx], rax
+    add  rbx, 8
+    cmp  rbx, 64
+    jl   .pof_lane
+    dec  r15
+    jnz  .pof_body
+.pof_done:
+    mov  r8, qword ptr [rsp + 0]
+pass1_oct_fallback_end:
+
+# General O(1) closed-form arithmetic-progression sum:
+# acc_init += mul * ((end - start) * (start + end - 1) / 2)
+# Inputs: r12=acc_init, rbx=start, r13=end, r15=mul
+linear_sum_o1_kernel:
+    mov  rax, r13
+    sub  rax, rbx                       # n = end - start
+    jle  .lso_done
+    mov  rcx, rbx
+    add  rcx, r13
+    dec  rcx                            # s = start + end - 1
+    test al, 1
+    jnz  .lso_s_even
+    shr  rax, 1                         # n is even -> divide before multiply
+    jmp  .lso_mul
+.lso_s_even:
+    shr  rcx, 1                         # s is even -> divide before multiply
+.lso_mul:
+    imul rax, rcx
+    imul rax, r15
+    add  r12, rax
+.lso_done:
+linear_sum_o1_kernel_end:
+
 .text
 
 # emit_byte(dil = byte)
@@ -282,6 +364,8 @@ ro_append_escaped_html:
     je   .reh_amp
     cmp  al, '"'
     je   .reh_quot
+    cmp  al, 39                        # '\'' single quote
+    je   .reh_apos
     mov  byte ptr [RO_BUF + rbx], al
     inc  rbx
     jmp  .reh_next
@@ -302,6 +386,11 @@ ro_append_escaped_html:
     mov  dword ptr [RO_BUF + rbx], 0x6f757126  # "&quo"
     mov  word ptr [RO_BUF + rbx + 4], 0x3b74   # "t;"
     add  rbx, 6
+    jmp  .reh_next
+.reh_apos:
+    mov  dword ptr [RO_BUF + rbx], 0x39332326  # "&#39"
+    mov  byte ptr [RO_BUF + rbx + 4], ';'
+    add  rbx, 5
 .reh_next:
     inc  rcx
     jmp  .reh_l
@@ -770,14 +859,31 @@ compile_ax_to_elf64:
     jz   .let_int_or_const
     add  r14, 13
     xor  rcx, rcx
+    xor  rdx, rdx
 .esc_cp:
-    mov  al, byte ptr [r14 + rcx]
+    mov  al, byte ptr [r14 + rdx]
     cmp  al, '"'
     je   .esc_end
     test al, al
     jz   .esc_end
+    cmp  al, 92                        # '\\'
+    jne  .esc_st
+    inc  rdx
+    mov  al, byte ptr [r14 + rdx]
+    test al, al
+    jz   .esc_end
+    cmp  al, 'n'
+    jne  .esc_t
+    mov  al, 10
+    jmp  .esc_st
+.esc_t:
+    cmp  al, 't'
+    jne  .esc_st
+    mov  al, 9
+.esc_st:
     mov  byte ptr [TMP_STR + rcx], al
     inc  rcx
+    inc  rdx
     jmp  .esc_cp
 .esc_end:
     lea  rdi, [TMP_STR]
@@ -883,14 +989,31 @@ compile_ax_to_elf64:
     jz   .pr_try_num
     add  r14, 13
     xor  rcx, rcx
+    xor  rdx, rdx
 .pre_cp:
-    mov  al, byte ptr [r14 + rcx]
+    mov  al, byte ptr [r14 + rdx]
     cmp  al, '"'
     je   .pre_end
     test al, al
     jz   .pre_end
+    cmp  al, 92
+    jne  .pre_st
+    inc  rdx
+    mov  al, byte ptr [r14 + rdx]
+    test al, al
+    jz   .pre_end
+    cmp  al, 'n'
+    jne  .pre_t
+    mov  al, 10
+    jmp  .pre_st
+.pre_t:
+    cmp  al, 't'
+    jne  .pre_st
+    mov  al, 9
+.pre_st:
     mov  byte ptr [TMP_STR + rcx], al
     inc  rcx
+    inc  rdx
     jmp  .pre_cp
 .pre_end:
     lea  rdi, [TMP_STR]
@@ -1278,11 +1401,65 @@ compile_ax_to_elf64:
     jmp  .p2_init_lanes
 .p2_init_done:
 
-    # Emit 8-lane AVX2 256-bit SIMD kernel machine code
+    # Emit runtime Intel-official CPUID AVX2/OSXSAVE/XGETBV check!
+    # Copy cpuid_avx2_detect body (excluding trailing 1-byte `ret`)
+    lea  rdi, [cpuid_avx2_detect]
+    lea  rsi, [cpuid_avx2_detect_end]
+    sub  rsi, rdi
+    dec  rsi                         # drop trailing ret so it falls straight into test eax, eax
+    call emit_bytes
+
+    # test eax, eax (85 c0); jz rel32 (0f 84 <patch1>)
+    mov  dil, 0x85
+    call emit_byte
+    mov  dil, 0xc0
+    call emit_byte
+    mov  dil, 0x0f
+    call emit_byte
+    mov  dil, 0x84
+    call emit_byte
+    mov  rax, qword ptr [BIN_LEN]
+    push rax                         # patch1 = jz to fallback
+    xor  edi, edi
+    call emit_u32
+
+    # FAST PATH: 8-lane AVX2 256-bit SIMD kernel
     lea  rdi, [pass2_avx2_kernel]
     lea  rsi, [pass2_avx2_kernel_end]
     sub  rsi, rdi
     call emit_bytes
+
+    # jmp rel32 to after_fallback (e9 <patch2>)
+    mov  dil, 0xe9
+    call emit_byte
+    mov  rax, qword ptr [BIN_LEN]
+    push rax                         # patch2 = jmp to after_fallback
+    xor  edi, edi
+    call emit_u32
+
+    # Patch jz -> fallback_start (here!)
+    pop  rcx                         # patch2 temporarily
+    pop  rdx                         # patch1
+    push rcx                         # keep patch2
+    mov  rax, qword ptr [BIN_LEN]
+    mov  rcx, rdx
+    add  rcx, 4
+    sub  rax, rcx
+    mov  dword ptr [OUT_BIN + rdx], eax
+
+    # PORTABLE FALLBACK: baseline x86-64-v1 cmovge kernel (works on all CPUs since 2003!)
+    lea  rdi, [pass1_oct_fallback]
+    lea  rsi, [pass1_oct_fallback_end]
+    sub  rsi, rdi
+    call emit_bytes
+
+    # Patch jmp -> after_fallback (here!)
+    pop  rdx                         # patch2
+    mov  rax, qword ptr [BIN_LEN]
+    mov  rcx, rdx
+    add  rcx, 4
+    sub  rax, rcx
+    mov  dword ptr [OUT_BIN + rdx], eax
 
     # Restore target stack: add rsp, 64 (48 83 c4 40)
     mov  dil, 0x48
@@ -1323,71 +1500,36 @@ compile_ax_to_elf64:
     jmp  .cf_skip_body
 
 .cf_emit_nomod_legacy:
-    # Simple no-modulo loop: acc += i * mul
+    # General O(1) closed-form arithmetic-progression sum:
+    # r12 = acc_init, rbx = start, r13 = end, r15 = mul
     mov  dil, 0x49
     call emit_byte
     mov  dil, 0xbc
     call emit_byte
-    mov  rdi, rbx
+    mov  rdi, rbx                    # acc_init
     call emit_u64
     mov  dil, 0x48
     call emit_byte
     mov  dil, 0xbb
     call emit_byte
-    mov  rdi, qword ptr [rsp + 24]
+    mov  rdi, qword ptr [rsp + 24]   # start
     call emit_u64
     mov  dil, 0x49
     call emit_byte
     mov  dil, 0xbd
     call emit_byte
-    mov  rdi, qword ptr [rsp + 32]
+    mov  rdi, qword ptr [rsp + 32]   # end
     call emit_u64
     mov  dil, 0x49
     call emit_byte
     mov  dil, 0xbf
     call emit_byte
-    mov  rdi, qword ptr [rsp + 40]
+    mov  rdi, qword ptr [rsp + 40]   # mul
     call emit_u64
-    mov  rbx, qword ptr [BIN_LEN]
-    mov  dil, 0x48
-    call emit_byte
-    mov  dil, 0x89
-    call emit_byte
-    mov  dil, 0xd8
-    call emit_byte
-    mov  dil, 0x49
-    call emit_byte
-    mov  dil, 0x0f
-    call emit_byte
-    mov  dil, 0xaf
-    call emit_byte
-    mov  dil, 0xc7
-    call emit_byte
-    mov  dil, 0x49
-    call emit_byte
-    mov  dil, 0x01
-    call emit_byte
-    mov  dil, 0xc4
-    call emit_byte
-    mov  dil, 0x48
-    call emit_byte
-    mov  dil, 0xff
-    call emit_byte
-    mov  dil, 0xc3
-    call emit_byte
-    mov  dil, 0x4c
-    call emit_byte
-    mov  dil, 0x39
-    call emit_byte
-    mov  dil, 0xeb
-    call emit_byte
-    mov  dil, 0x7c
-    call emit_byte
-    mov  rax, qword ptr [BIN_LEN]
-    inc  rax
-    sub  rbx, rax
-    mov  dil, bl
-    call emit_byte
+    lea  rdi, [linear_sum_o1_kernel]
+    lea  rsi, [linear_sum_o1_kernel_end]
+    sub  rsi, rdi
+    call emit_bytes
 .cf_skip_body:
     mov  al, byte ptr [r14]
     test al, al
