@@ -89,6 +89,117 @@ rt_print_i64_code:
     .byte 0xc3                         # ret
 rt_print_i64_end:
 
+# Pass 1: General 4-lane branchless incremental-modulo loop kernel (zero idiv, zero imul, zero inner branches!)
+# Inputs: r12=acc_init, r13=mod, r14=step4, r15=quad_count, r8..r11=r0..r3, rbp=tail_count, rsi=step1
+pass1_mod_kernel:
+    xor  rax, rax
+    xor  rbx, rbx
+    xor  rcx, rcx
+    xor  rdx, rdx
+    test r15, r15
+    jz   .p1k_done
+.p1k_body:
+    add  rax, r8
+    add  rbx, r9
+    add  rcx, r10
+    add  rdx, r11
+
+    add  r8, r14
+    mov  rsi, r8
+    sub  rsi, r13
+    cmovge r8, rsi
+
+    add  r9, r14
+    mov  rdi, r9
+    sub  rdi, r13
+    cmovge r9, rdi
+
+    add  r10, r14
+    mov  rsi, r10
+    sub  rsi, r13
+    cmovge r10, rsi
+
+    add  r11, r14
+    mov  rdi, r11
+    sub  rdi, r13
+    cmovge r11, rdi
+
+    dec  r15
+    jnz  .p1k_body
+.p1k_done:
+    add  r12, rax
+    add  r12, rbx
+    add  r12, rcx
+    add  r12, rdx
+pass1_mod_kernel_end:
+
+# Tail loop for (end - start) % 4 remaining iterations (inputs: r12=acc, r13=mod, r14=step1, r15=tail, r8=next_rem)
+pass1_tail_kernel:
+    test r15, r15
+    jz   .p1t_done
+.p1t_body:
+    add  r12, r8
+    add  r8, r14
+    mov  rsi, r8
+    sub  rsi, r13
+    cmovge r8, rsi
+    dec  r15
+    jnz  .p1t_body
+.p1t_done:
+pass1_tail_kernel_end:
+
+# Pass 2: General 8-lane AVX2 256-bit SIMD branchless modular loop kernel!
+# Zero idiv, zero imul, zero inner branches, 8x 64-bit lanes per loop step!
+# Inputs:
+#   r12 = acc_init
+#   r13 = mod (> 0)
+#   r14 = step8 = (8 * mul) % mod
+#   r15 = oct_count = (end - start) / 8
+#   [rsp + 0 .. rsp + 63] = initial r0..r7 = ((start + k) * mul) % mod (8 qwords)
+#   r8  = r0 (kept updated as next_rem for tail loop!)
+#   step1 stored in rbx for tail handoff after kernel
+pass2_avx2_kernel:
+    vpxor    ymm0, ymm0, ymm0           # acc lane 0..3
+    vpxor    ymm1, ymm1, ymm1           # acc lane 4..7
+    vmovdqu  ymm2, [rsp]                # rem lane 0..3
+    vmovdqu  ymm3, [rsp + 32]           # rem lane 4..7
+    vmovq    xmm4, r14
+    vpbroadcastq ymm4, xmm4             # [step8, step8, step8, step8]
+    vmovq    xmm5, r13
+    vpbroadcastq ymm5, xmm5             # [mod, mod, mod, mod]
+    mov      rax, r13
+    dec      rax
+    vmovq    xmm6, rax
+    vpbroadcastq ymm6, xmm6             # [mod-1, mod-1, mod-1, mod-1]
+    test     r15, r15
+    jz       .p2_done
+.p2_body:
+    vpaddq   ymm0, ymm0, ymm2           # acc0..3 += r0..3
+    vpaddq   ymm1, ymm1, ymm3           # acc4..7 += r4..7
+    vpaddq   ymm2, ymm2, ymm4           # r0..3 += step8
+    vpaddq   ymm3, ymm3, ymm4           # r4..7 += step8
+    vpcmpgtq ymm7, ymm2, ymm6           # r0..3 >= mod ? -1 : 0
+    vpcmpgtq ymm8, ymm3, ymm6           # r4..7 >= mod ? -1 : 0
+    vpand    ymm7, ymm7, ymm5           # mod or 0
+    vpand    ymm8, ymm8, ymm5           # mod or 0
+    vpsubq   ymm2, ymm2, ymm7           # wrap 0..3
+    vpsubq   ymm3, ymm3, ymm8           # wrap 4..7
+    dec      r15
+    jnz      .p2_body
+.p2_done:
+    # Horizontal sum of all 8 64-bit accumulator lanes into r12
+    vpaddq   ymm0, ymm0, ymm1
+    vextracti128 xmm1, ymm0, 1
+    vpaddq   xmm0, xmm0, xmm1
+    vpshufd  xmm1, xmm0, 0x4e
+    vpaddq   xmm0, xmm0, xmm1
+    vmovq    rax, xmm0
+    add      r12, rax
+    # Save exact next scalar remainder (lane 0 of ymm2) into r8 for tail loop
+    vmovq    r8, xmm2
+    vzeroupper
+pass2_avx2_kernel_end:
+
 .text
 
 # emit_byte(dil = byte)
@@ -1049,57 +1160,201 @@ compile_ax_to_elf64:
     imul rax, r8, 48
     mov  qword ptr [VAR_TBL + rax + 32], 2
 .cf_emit_loop:
-    # Pop saved r14 and mod
+    # Pop saved r14 (source ptr) and mod
     pop  r14
     pop  r9                          # mod (0 = no modulo)
-    push r9                          # keep mod safe across emit calls
-    # Emit: mov r12, acc_init  (49 bc <imm64>)
+    test r9, r9
+    jz   .cf_emit_nomod_legacy
+
+    # General 4-lane branchless incremental modulo setup!
+    # rbx = acc_init, r9 = mod, [rsp+24]=start, [rsp+32]=end, [rsp+40]=mul
+    push r14                         # save source ptr
+    push r12                         # save src_buf ptr
+    push r13                         # save src_len
+    # Note: rsp shifted by -24! start=[rsp+48], end=[rsp+56], mul=[rsp+64]
+    mov  r12, rbx                    # r12 = acc_init
+    mov  r13, r9                     # r13 = mod
+    mov  r14, qword ptr [rsp + 48]   # start
+    mov  r15, qword ptr [rsp + 56]   # end
+    mov  rbx, qword ptr [rsp + 64]   # mul
+
+    # Emit: mov r12, acc_init
+    mov  dil, 0x49
+    call emit_byte
+    mov  dil, 0xbc
+    call emit_byte
+    mov  rdi, r12
+    call emit_u64
+
+    # Emit: mov r13, mod
+    mov  dil, 0x49
+    call emit_byte
+    mov  dil, 0xbd
+    call emit_byte
+    mov  rdi, r13
+    call emit_u64
+
+    # Compute total = max(0, end - start), oct = total / 8, tail = total % 8
+    mov  rax, r15
+    sub  rax, r14
+    jge  .p2s_pos
+    xor  rax, rax
+.p2s_pos:
+    mov  r15, rax
+    shr  r15, 3                      # oct = total / 8
+    push rax                         # save total for tail (total & 7)
+
+    # Emit: mov r15, oct
+    mov  dil, 0x49
+    call emit_byte
+    mov  dil, 0xbf
+    call emit_byte
+    mov  rdi, r15
+    call emit_u64
+
+    # Compute step1 = mul % mod (save in r15)
+    mov  rax, rbx
+    cqo
+    idiv r13
+    mov  r15, rdx                    # step1
+
+    # Compute step8 = (8 * mul) % mod
+    mov  rax, rbx
+    shl  rax, 3
+    cqo
+    idiv r13
+    mov  r12, rdx                    # step8
+
+    # Emit: mov r14, step8 (49 be)
+    mov  dil, 0x49
+    call emit_byte
+    mov  dil, 0xbe
+    call emit_byte
+    mov  rdi, r12
+    call emit_u64
+
+    # Allocate 64 bytes on target stack: sub rsp, 64 (48 83 ec 40)
+    mov  dil, 0x48
+    call emit_byte
+    mov  dil, 0x83
+    call emit_byte
+    mov  dil, 0xec
+    call emit_byte
+    mov  dil, 0x40
+    call emit_byte
+
+    # Compute & store initial r0..r7 = ((start + k) * mul) % mod into [rsp + 8*k]
+    xor  r12, r12                    # k = 0..7
+.p2_init_lanes:
+    cmp  r12, 8
+    jge  .p2_init_done
+    mov  rax, r14
+    add  rax, r12
+    imul rax, rbx
+    cqo
+    idiv r13
+    push rdx                         # remainder for lane k
+    # Emit: mov rax, imm64 (48 b8 <u64>)
+    mov  dil, 0x48
+    call emit_byte
+    mov  dil, 0xb8
+    call emit_byte
+    pop  rdi
+    call emit_u64
+    # Emit: mov [rsp + 8*k], rax (48 89 44 24 <disp8>)
+    mov  dil, 0x48
+    call emit_byte
+    mov  dil, 0x89
+    call emit_byte
+    mov  dil, 0x44
+    call emit_byte
+    mov  dil, 0x24
+    call emit_byte
+    mov  rax, r12
+    shl  rax, 3
+    mov  dil, al
+    call emit_byte
+    inc  r12
+    jmp  .p2_init_lanes
+.p2_init_done:
+
+    # Emit 8-lane AVX2 256-bit SIMD kernel machine code
+    lea  rdi, [pass2_avx2_kernel]
+    lea  rsi, [pass2_avx2_kernel_end]
+    sub  rsi, rdi
+    call emit_bytes
+
+    # Restore target stack: add rsp, 64 (48 83 c4 40)
+    mov  dil, 0x48
+    call emit_byte
+    mov  dil, 0x83
+    call emit_byte
+    mov  dil, 0xc4
+    call emit_byte
+    mov  dil, 0x40
+    call emit_byte
+
+    # Emit tail setup: mov r15, (total & 7); mov r14, step1; emit pass1_tail_kernel
+    pop  rax                         # total
+    and  rax, 7                      # tail = total % 8
+    push rax
+    mov  dil, 0x49
+    call emit_byte
+    mov  dil, 0xbf
+    call emit_byte
+    pop  rdi
+    call emit_u64
+
+    mov  dil, 0x49
+    call emit_byte
+    mov  dil, 0xbe
+    call emit_byte
+    mov  rdi, r15                    # step1
+    call emit_u64
+
+    lea  rdi, [pass1_tail_kernel]
+    lea  rsi, [pass1_tail_kernel_end]
+    sub  rsi, rdi
+    call emit_bytes
+
+    pop  r13
+    pop  r12
+    pop  r14
+    jmp  .cf_skip_body
+
+.cf_emit_nomod_legacy:
+    # Simple no-modulo loop: acc += i * mul
     mov  dil, 0x49
     call emit_byte
     mov  dil, 0xbc
     call emit_byte
     mov  rdi, rbx
     call emit_u64
-    # Emit: mov rbx, start     (48 bb <imm64>)
     mov  dil, 0x48
     call emit_byte
     mov  dil, 0xbb
     call emit_byte
-    mov  rdi, qword ptr [rsp + 24 + 8]  # start (+8 for pushed mod)
+    mov  rdi, qword ptr [rsp + 24]
     call emit_u64
-    # Emit: mov r13, end       (49 bd <imm64>)
     mov  dil, 0x49
     call emit_byte
     mov  dil, 0xbd
     call emit_byte
-    mov  rdi, qword ptr [rsp + 32 + 8]  # end
+    mov  rdi, qword ptr [rsp + 32]
     call emit_u64
-    # Emit: mov r15, mul       (49 bf <imm64>)
     mov  dil, 0x49
     call emit_byte
     mov  dil, 0xbf
     call emit_byte
-    mov  rdi, qword ptr [rsp + 40 + 8]  # mul
+    mov  rdi, qword ptr [rsp + 40]
     call emit_u64
-    # Emit: mov r14, mod       (49 be <imm64>)
-    mov  dil, 0x49
-    call emit_byte
-    mov  dil, 0xbe
-    call emit_byte
-    pop  rdi                         # mod
-    push rdi
-    call emit_u64
-    # Check if mod != 0
-    pop  r9
-    mov  rbx, qword ptr [BIN_LEN]    # loop_head offset
-    # Emit: mov rax, rbx (48 89 d8)
+    mov  rbx, qword ptr [BIN_LEN]
     mov  dil, 0x48
     call emit_byte
     mov  dil, 0x89
     call emit_byte
     mov  dil, 0xd8
     call emit_byte
-    # Emit: imul rax, r15 (49 0f af c7)
     mov  dil, 0x49
     call emit_byte
     mov  dil, 0x0f
@@ -1108,36 +1363,12 @@ compile_ax_to_elf64:
     call emit_byte
     mov  dil, 0xc7
     call emit_byte
-    test r9, r9
-    jz   .cf_nomod
-    # Emit: cqo (48 99); idiv r14 (49 f7 fe); add r12, rdx (49 01 d4)
-    mov  dil, 0x48
-    call emit_byte
-    mov  dil, 0x99
-    call emit_byte
-    mov  dil, 0x49
-    call emit_byte
-    mov  dil, 0xf7
-    call emit_byte
-    mov  dil, 0xfe
-    call emit_byte
-    mov  dil, 0x49
-    call emit_byte
-    mov  dil, 0x01
-    call emit_byte
-    mov  dil, 0xd4
-    call emit_byte
-    jmp  .cf_tail
-.cf_nomod:
-    # Emit: add r12, rax (49 01 c4)
     mov  dil, 0x49
     call emit_byte
     mov  dil, 0x01
     call emit_byte
     mov  dil, 0xc4
     call emit_byte
-.cf_tail:
-    # Emit: inc rbx (48 ff c3); cmp rbx, r13 (4c 39 eb); jl rel8 (7c xx)
     mov  dil, 0x48
     call emit_byte
     mov  dil, 0xff
@@ -1153,11 +1384,10 @@ compile_ax_to_elf64:
     mov  dil, 0x7c
     call emit_byte
     mov  rax, qword ptr [BIN_LEN]
-    inc  rax                         # next IP after rel8
-    sub  rbx, rax                    # negative rel8 offset
+    inc  rax
+    sub  rbx, rax
     mov  dil, bl
     call emit_byte
-    # Skip past closing '}' of the for-loop body
 .cf_skip_body:
     mov  al, byte ptr [r14]
     test al, al
