@@ -1,6 +1,6 @@
 {
-  "version": "3.0.0",
-  "compiler_bytes": 144720,
+  "version": "4.0.0",
+  "compiler_bytes": 163896,
   "targets": {
     "x86_64_elf64_bytes": 391,
     "arm64_elf64_bytes": 304,
@@ -8,27 +8,27 @@
   },
   "cold_start_x64": {
     "size_bytes": 391,
-    "build_ms": 0.662,
-    "median_ms": 0.207,
-    "min_ms": 0.144,
+    "build_ms": 0.684,
+    "median_ms": 0.142,
+    "min_ms": 0.131,
     "output": "Hello directly from pure x86-64 machine code!\n42\n2027\n&lt;script&gt;alert(1)&lt;/script&gt;"
   },
   "mod_20m_avx2": {
     "size_bytes": 728,
-    "build_ms": 0.222,
-    "median_ms": 6.379,
-    "min_ms": 5.137,
+    "build_ms": 0.265,
+    "median_ms": 6.37,
+    "min_ms": 6.082,
     "output": "960000036"
   },
   "mod_20m_x86_64_v1_fallback": {
-    "median_ms": 11.189,
-    "min_ms": 9.885,
+    "median_ms": 12.655,
+    "min_ms": 11.69,
     "output": "960000036"
   },
   "linear_50m_o1": {
     "size_bytes": 311,
-    "median_ms": 0.151,
-    "min_ms": 0.128,
+    "median_ms": 0.164,
+    "min_ms": 0.147,
     "output": "21250000425000000"
   },
   "const_time_eq_bytes": 314

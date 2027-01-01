@@ -1,0 +1,19 @@
+mod std_time;
+
+/// Converts seconds into milliseconds without overflow for bounded intervals.
+pub fn secs_to_ms(secs: i64) -> i64
+  eff [pure]
+  pre secs >= 0
+  post ret >= 0
+{
+  return secs * 1000;
+}
+
+/// Converts milliseconds into microseconds without overflow.
+pub fn ms_to_us(ms: i64) -> i64
+  eff [pure]
+  pre ms >= 0
+  post ret >= 0
+{
+  return ms * 1000;
+}

@@ -1,0 +1,29 @@
+mod std_collections;
+
+/// Algebraic result type eliminating implicit null returns.
+pub enum Result<T, E> {
+  Ok(T),
+  Err(E),
+}
+
+/// Optional value type replacing null/nil/undefined.
+pub enum Option<T> {
+  Some(T),
+  None,
+}
+
+/// Deterministic display formatting trait contract.
+pub trait Display {
+  fn fmt_text(self) -> Str eff [pure];
+}
+
+/// Equality trait contract (non-secret values only).
+pub trait Eq {
+  fn eq_val(self, other: Self) -> bool eff [pure];
+}
+
+/// Growable typed vector contract backed by explicit allocator.
+pub struct Vec<T> {
+  len: usize,
+  cap: usize,
+}

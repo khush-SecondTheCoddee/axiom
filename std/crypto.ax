@@ -1,0 +1,24 @@
+mod std_crypto;
+
+/// Constant-time comparison helper delegating to branchless XOR-accumulate intrinsic.
+pub fn digest_eq(left: Secret<Str>, right: Secret<Str>) -> bool
+  eff [pure]
+{
+  return const_time_eq(left, right);
+}
+
+/// Sanitizes identifier strings before constructing parameterized SQL queries.
+pub fn sql_safe(raw: Tainted<Str>) -> Sanitized<Str>
+  eff [pure]
+{
+  let clean: Sanitized<Str> = sanitize_sql(raw);
+  return clean;
+}
+
+/// Sanitizes file path segments against directory traversal.
+pub fn path_safe(raw: Tainted<Str>) -> Sanitized<Str>
+  eff [pure]
+{
+  let clean: Sanitized<Str> = sanitize_path(raw);
+  return clean;
+}

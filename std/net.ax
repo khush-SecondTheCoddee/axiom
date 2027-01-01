@@ -1,0 +1,17 @@
+mod std_net;
+
+/// Validates an HTTP port lies within valid TCP port range [1, 65535].
+pub fn is_valid_port(port: i64) -> bool
+  eff [pure]
+  pre port >= 0
+{
+  return port >= 1 && port <= 65535;
+}
+
+/// Escapes untrusted request text before emitting HTML responses.
+pub fn html_escape_body(body: Tainted<Str>) -> Sanitized<Str>
+  eff [pure]
+{
+  let safe_body: Sanitized<Str> = escape_html(body);
+  return safe_body;
+}

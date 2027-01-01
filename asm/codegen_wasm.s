@@ -53,6 +53,7 @@ w_sec_export:
     .byte 0x00, 0x01
 
 w_kw_print:     .asciz "print("
+w_kw_cteq:      .asciz "const_time_eq(\""
 w_kw_esc:       .asciz "escape_html(\""
 w_kw_main:      .asciz "fn main"
 
@@ -121,35 +122,25 @@ w_add_data_str:
     ret
 
 # w_emit_fd_write(rdi = mem_ptr, rsi = len)
-#   i32.const 0; i32.const mem_ptr; i32.store
-#   i32.const 4; i32.const len;     i32.store
-#   i32.const 1; i32.const 0; i32.const 1; i32.const 8; call 0; drop
 w_emit_fd_write:
     push r12
     push r13
     mov  r12, rdi
     mov  r13, rsi
-    # i32.const 0
     lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x41; call w_emit_byte
     lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; xor rdx, rdx; call w_emit_uleb128
-    # i32.const mem_ptr
     lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x41; call w_emit_byte
     lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov rdx, r12; call w_emit_uleb128
-    # i32.store align=2 offset=0
     lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x36; call w_emit_byte
     lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x02; call w_emit_byte
     lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x00; call w_emit_byte
-    # i32.const 4
     lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x41; call w_emit_byte
     lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov rdx, 4;   call w_emit_uleb128
-    # i32.const len
     lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x41; call w_emit_byte
     lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov rdx, r13; call w_emit_uleb128
-    # i32.store align=2 offset=0
     lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x36; call w_emit_byte
     lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x02; call w_emit_byte
     lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x00; call w_emit_byte
-    # call fd_write(1, 0, 1, 8)
     lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x41; call w_emit_byte
     lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x01; call w_emit_byte
     lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x41; call w_emit_byte
@@ -160,10 +151,63 @@ w_emit_fd_write:
     lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x08; call w_emit_byte
     lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x10; call w_emit_byte
     lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x00; call w_emit_byte
-    # drop
     lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x1a; call w_emit_byte
     pop  r13
     pop  r12
+    ret
+
+# w_emit_cteq(rdi = offA, rsi = offB, rdx = max_len, rcx = len_xor)
+# Emits branchless WASM XOR/OR-accumulate + i32.eqz -> writes '0'/'1'+'\n' via fd_write
+# Uses fixed linear-mem scratch at offset 12 (2 bytes) for output.
+w_emit_cteq:
+    push r12; push r13; push r14; push r15
+    mov  r12, rdi; mov r13, rsi; mov r14, rdx; mov r15, rcx
+    # Push destination addr (mem[12]) FIRST so i32.store8 consumes (12, '0'/'1') cleanly!
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x41; call w_emit_byte
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 12;   call w_emit_uleb128
+    # Push initial seed: i32.const (lenA ^ lenB)
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x41; call w_emit_byte
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov rdx, r15; call w_emit_uleb128
+    xor  rbx, rbx
+.wct_l:
+    cmp  rbx, r14
+    jge  .wct_end
+    # i32.const (offA + rbx); i32.load8_u 0 0
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x41; call w_emit_byte
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; lea rdx, [r12 + rbx]; call w_emit_uleb128
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x2d; call w_emit_byte
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x00; call w_emit_byte
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x00; call w_emit_byte
+    # i32.const (offB + rbx); i32.load8_u 0 0
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x41; call w_emit_byte
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; lea rdx, [r13 + rbx]; call w_emit_uleb128
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x2d; call w_emit_byte
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x00; call w_emit_byte
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x00; call w_emit_byte
+    # i32.xor (0x73); i32.or (0x72)
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x73; call w_emit_byte
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x72; call w_emit_byte
+    inc  rbx
+    jmp  .wct_l
+.wct_end:
+    # i32.eqz (0x45) -> 1 if equal else 0; + '0' (0x30); i32.store8 -> mem[12]
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x45; call w_emit_byte
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x41; call w_emit_byte
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x30; call w_emit_byte
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x6a; call w_emit_byte # i32.add
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x3a; call w_emit_byte # i32.store8
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x00; call w_emit_byte
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x00; call w_emit_byte
+    # Store '\n' at mem[13]
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x41; call w_emit_byte
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 13;   call w_emit_uleb128
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x41; call w_emit_byte
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 10;   call w_emit_uleb128
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x3a; call w_emit_byte # i32.store8
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x00; call w_emit_byte
+    lea rdi, [W_BODY]; lea rsi, [W_BODY_LEN]; mov dl, 0x00; call w_emit_byte
+    mov  rdi, 12; mov rsi, 2; call w_emit_fd_write
+    pop  r15; pop r14; pop r13; pop r12
     ret
 
 # compile_ax_to_wasm(rdi = src, rsi = src_len, rdx = out_path) -> rax = bytes written (or -1)
@@ -198,23 +242,87 @@ compile_ax_to_wasm:
 .wm_scan:
     cmp  byte ptr [r14], 0
     je   .wm_emit
-    # Skip whitespace
     mov  al, byte ptr [r14]
-    cmp  al, ' '
-    je   .wm_adv
-    cmp  al, 9
-    je   .wm_adv
-    cmp  al, 10
-    je   .wm_adv
-    cmp  al, 13
-    je   .wm_adv
-    # Check print("...")
+    cmp  al, ' '; je .wm_adv
+    cmp  al, 9;   je .wm_adv
+    cmp  al, 10;  je .wm_adv
+    cmp  al, 13;  je .wm_adv
+    # Check print(...)
     mov  rdi, r14
     lea  rsi, [w_kw_print]
     call str_starts_with
     test rax, rax
     jz   .wm_skip_ln
     add  r14, 6
+    # Check print(const_time_eq("a", "b"))
+    mov  rdi, r14
+    lea  rsi, [w_kw_cteq]
+    call str_starts_with
+    test rax, rax
+    jz   .wm_pr_str
+    add  r14, 15
+    xor  rcx, rcx
+.wca_cp:
+    mov  al, byte ptr [r14 + rcx]
+    cmp  al, '"'; je .wca_d
+    test al, al;  jz .wca_d
+    cmp  rcx, 255; jge .wca_d
+    mov  byte ptr [W_TMP_STR + rcx], al
+    inc  rcx; jmp .wca_cp
+.wca_d:
+    mov  r8, rcx
+    lea  r14, [r14 + rcx]
+    cmp  byte ptr [r14], '"'; jne .wm_skip_ln
+    inc  r14
+.wca_ws:
+    mov  al, byte ptr [r14]
+    cmp  al, ' '; je .wca_wsp
+    cmp  al, ','; je .wca_wsp
+    jmp  .wca_q2
+.wca_wsp:
+    inc  r14; jmp .wca_ws
+.wca_q2:
+    cmp  byte ptr [r14], '"'; jne .wm_skip_ln
+    inc  r14
+    xor  rcx, rcx
+.wcb_cp:
+    mov  al, byte ptr [r14 + rcx]
+    cmp  al, '"'; je .wcb_d
+    test al, al;  jz .wcb_d
+    cmp  rcx, 255; jge .wcb_d
+    mov  byte ptr [W_TMP_STR + 256 + rcx], al
+    inc  rcx; jmp .wcb_cp
+.wcb_d:
+    mov  r9, rcx
+    mov  r10, r8
+    cmp  r9, r10; jle .wct_mk; mov r10, r9
+.wct_mk:
+    test r10, r10; jnz .wct_pa; mov r10, 1
+.wct_pa:
+    mov  rcx, r8
+.wct_pal:
+    cmp  rcx, r10; jge .wct_pb
+    mov  byte ptr [W_TMP_STR + rcx], 0; inc rcx; jmp .wct_pal
+.wct_pb:
+    mov  rcx, r9
+.wct_pbl:
+    cmp  rcx, r10; jge .wct_go
+    mov  byte ptr [W_TMP_STR + 256 + rcx], 0; inc rcx; jmp .wct_pbl
+.wct_go:
+    push r8; push r9; push r10
+    lea  rdi, [W_TMP_STR]; mov rsi, r10; call w_add_data_str
+    push rax
+    lea  rdi, [W_TMP_STR + 256]; mov rsi, qword ptr [rsp + 8]; call w_add_data_str
+    mov  rsi, rax
+    pop  rdi
+    pop  rdx
+    pop  r9
+    pop  r8
+    mov  rcx, r8
+    xor  rcx, r9
+    call w_emit_cteq
+    jmp  .wm_skip_ln
+.wm_pr_str:
     cmp  byte ptr [r14], '"'
     jne  .wm_skip_ln
     inc  r14

@@ -1,0 +1,19 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Axiom",
+  "scopeName": "source.axiom",
+  "patterns": [
+    { "name": "comment.line.doc.axiom", "match": "///.*$" },
+    { "name": "comment.line.double-slash.axiom", "match": "//.*$" },
+    { "name": "comment.block.axiom", "begin": "/\\*", "end": "\\*/" },
+    { "name": "string.quoted.raw.axiom", "begin": "r\"", "end": "\"" },
+    { "name": "string.quoted.double.axiom", "begin": "\"", "end": "\"", "patterns": [ { "name": "constant.character.escape.axiom", "match": "\\\\." } ] },
+    { "name": "keyword.control.axiom", "match": "\\b(fn|pub|mod|use|import|let|mut|const|struct|enum|trait|if|else|for|in|while|loop|break|continue|match|return|test|arena|spawn|async|await)\\b" },
+    { "name": "keyword.other.contract.axiom", "match": "\\b(eff|cap|pre|post|budget|assert|ref|mutref|pure|unsafe|audit_unsafe)\\b" },
+    { "name": "entity.name.type.axiom", "match": "\\b(i8|i16|i32|i64|u8|u16|u32|u64|usize|f32|f64|bool|char|Str|Unit|Tainted|Sanitized|Secret|Result|Option|Vec|Map)\\b" },
+    { "name": "support.function.builtin.axiom", "match": "\\b(print|escape_html|sanitize_sql|sanitize_cmd|sanitize_path|const_time_eq|str_len)\\b" },
+    { "name": "constant.language.axiom", "match": "\\b(true|false|Ok|Err|Some|None)\\b" },
+    { "name": "constant.numeric.axiom", "match": "\\b(0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+|[0-9][0-9_]*(\\.[0-9_]+)?)\\b" },
+    { "name": "entity.other.attribute-name.axiom", "match": "@allow" }
+  ]
+}

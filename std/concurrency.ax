@@ -1,0 +1,14 @@
+mod std_concurrency;
+
+/// Bounded lock-free channel descriptor contract.
+pub struct ChannelCfg {
+  capacity: usize,
+}
+
+/// Validates channel capacity is strictly positive to prevent deadlock.
+pub fn valid_channel_cap(capacity: i64) -> bool
+  eff [pure]
+  pre capacity >= 0
+{
+  return capacity > 0;
+}

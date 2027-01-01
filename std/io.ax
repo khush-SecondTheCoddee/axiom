@@ -1,0 +1,25 @@
+mod std_io;
+
+/// Writes a message line to stdout under explicit io.write effect.
+pub fn println_safe(msg: Str) -> i64
+  eff [io.write]
+{
+  print(msg);
+  return 0;
+}
+
+/// Returns standard POSIX exit status for success.
+pub fn exit_ok() -> i64
+  eff [pure]
+  post ret == 0
+{
+  return 0;
+}
+
+/// Returns standard POSIX exit status for failure.
+pub fn exit_err() -> i64
+  eff [pure]
+  post ret == 1
+{
+  return 1;
+}

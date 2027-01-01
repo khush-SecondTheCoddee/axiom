@@ -315,7 +315,7 @@ assert any(d["code"] == "AX031" and d["range"]["start"]["line"] == 2 and d["rang
 p.stdin.write(frame({"jsonrpc": "2.0", "id": 2, "method": "textDocument/hover", "params": {}}))
 p.stdin.flush()
 r_hov = read_msg(p.stdout)
-assert r_hov["id"] == 2 and "Axiom v3.1.0" in r_hov["result"]["contents"]["value"]
+assert r_hov["id"] == 2 and "Axiom v" in r_hov["result"]["contents"]["value"]
 
 p.stdin.write(frame({"jsonrpc": "2.0", "id": 3, "method": "shutdown"}))
 p.stdin.write(frame({"jsonrpc": "2.0", "method": "exit"}))

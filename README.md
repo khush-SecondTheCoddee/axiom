@@ -1,13 +1,23 @@
-# Axiom (`.ax`) v3.1.0 — Pure x86-64 Machine-Language Compiler
+# Axiom (`.ax`) v4.0.0 — Pure x86-64 Machine-Language Compiler
 
 **Zero Rust. Zero C. Zero Python. Zero Node. Zero libc. Zero external runtime.**
 
-Axiom is an AI-native, capability-secure, low-level programming language whose **entire compiler, multi-file module resolver, UTF-8/raw-string lexer, formatter (`axiom fmt`), stdio JSON-RPC 2.0 Language Server (`axiom lsp`), semantic/ownership/borrow/call-graph analyzer, 120-rule security checker, plain-English `CODEINFO.md` translator, and direct x86-64 ELF64, ARM64 ELF64, and WASI WebAssembly emitters** are written in **pure x86-64 Assembly (`asm/*.s`)** talking directly to Linux kernel syscalls.
+Axiom is an AI-native, capability-secure, low-level programming language whose **entire compiler, multi-file module resolver, UTF-8/raw-string lexer, typed AST builder (`axiom ast`), formatter (`axiom fmt`), stdio JSON-RPC 2.0 Language Server (`axiom lsp`), one-step runner (`axiom run`), test runner (`axiom test`), project scaffolder (`axiom init`), semantic/ownership/borrow/call-graph analyzer, 120-rule security checker, plain-English `CODEINFO.md` translator, ELF64/DWARF `-g` debug appender, and direct x86-64 ELF64, ARM64 ELF64, WASI WebAssembly, Mach-O 64, and PE32+ emitters** are written in **pure x86-64 Assembly (`asm/*.s`)** talking directly to Linux kernel syscalls.
 
-> AI Agents: see [SKILLS.md](SKILLS.md) for the complete machine-readable workflow, rules, and CLI reference.
-> Roadmap & Honest Status: see [ROADMAP.md](ROADMAP.md) for implemented v3.1.0 capabilities vs. planned milestones.
-> Benchmarks: see [benchmarks/v3_results.json](benchmarks/v3_results.json), [benchmarks/COMPARISON.md](benchmarks/COMPARISON.md) (14 languages), and [benchmarks/INDEPENDENT_REPORT.md](benchmarks/INDEPENDENT_REPORT.md).
-> Compatibility: see [COMPATIBLE_DEVICES.md](COMPATIBLE_DEVICES.md) for supported CPUs, OSes, containers, ARM64 ELF64, WASI `.wasm`, and automatic `CPUID` AVX2 → `x86-64-v1` fallback.
+> Language Spec: [SPEC.md](SPEC.md) · AI Agents: [SKILLS.md](SKILLS.md) · Roadmap & Honest Status: [ROADMAP.md](ROADMAP.md)
+> Compatibility: [COMPATIBLE_DEVICES.md](COMPATIBLE_DEVICES.md) · Benchmarks: [benchmarks/v3_results.json](benchmarks/v3_results.json) · [benchmarks/COMPARISON.md](benchmarks/COMPARISON.md) · [benchmarks/INDEPENDENT_REPORT.md](benchmarks/INDEPENDENT_REPORT.md)
+> CI: [.github/workflows/ci.yml](.github/workflows/ci.yml) (runs build, hygiene, all 4 test suites, 200-input fuzz, benchmarks, `core/`+`std/` checks, and all 5 targets + `-g` on every push & PR).
+
+## What's New in v4.0.0
+
+- **GitHub Actions CI ([.github/workflows/ci.yml](.github/workflows/ci.yml))**: Automated end-to-end verification across build, hygiene, 4 test suites (**41 assertions**), 200-input fuzzer (**400 runs**), benchmarks, 10 `core/`+`std/` modules, and all 5 targets + `-g`.
+- **Typed AST Builder ([asm/ast.s](asm/ast.s))**: `./axiom ast <file.ax>` parses `mod`, `const`, `struct`, `enum`, `trait`, `fn`, `let`, `return`, `if`, `for`, `while`, `match`, `test`, and `import`/`use` into a typed node array and prints the AST tree.
+- **One-Step Execution (`./axiom run`)**: Compiles and executes directly via raw Linux `fork` + `execve` + `wait4` syscalls (zero `/bin/sh`, zero libc) and propagates exit code.
+- **Built-in Test Runner (`./axiom test`) & Scaffolder (`./axiom init`)**: Verifies all 120 checks + `test "..."` blocks; `init` generates `axiom.toml`, content-addressed FNV-1a `axiom.lock`, and starter `main.ax`.
+- **Full `const_time_eq` Parity across x86-64, ARM64 & WASM ([asm/codegen_wasm.s](asm/codegen_wasm.s))**: Branchless XOR/OR-accumulate + `eqz` lowering now works on all 3 execution targets.
+- **5 Cross-Platform Targets + `-g` Debug Sections ([asm/codegen_extra.s](asm/codegen_extra.s), [asm/debug_elf.s](asm/debug_elf.s))**: Added structural macOS Mach-O 64 (`--target macho`, `1024 B`) and Windows PE32+ (`--target pe`, `1024 B`) emitters, plus `-g` ELF64 `.symtab`, `.strtab`, and DWARF v4 `.debug_line` sections (`912 B`, verified via `readelf -S`).
+- **Expanded Stdio LSP ([asm/lsp.s](asm/lsp.s))**: Added `textDocument/definition` and `textDocument/completion` (18 items) alongside `initialize`, `didOpen`/`didChange` → `publishDiagnostics`, `hover`, `shutdown`, and `exit`.
+- **Zero-libc `std/` Library, Language Spec & VS Code Grammar**: Added 8 audited `std/*.ax` modules (`strings`, `io`, `collections`, `crypto`, `json`, `net`, `time`, `concurrency`), [SPEC.md](SPEC.md), and [editors/vscode/](editors/vscode/package.json).
 
 ## What's New in v3.1.0
 

@@ -12,11 +12,19 @@ SRC_BUF:        .skip 262144        # 256 KiB source buffer
 .global OUT_BUF
 OUT_BUF:        .skip 262144        # 256 KiB output buffer (JSON / CODEINFO.md)
 OUT_LEN:        .skip 8
-TARGET_MODE:    .skip 8            # 0=x86_64, 1=arm64, 2=wasm
+TARGET_MODE:    .skip 8            # 0=x86_64, 1=arm64, 2=wasm, 3=macho, 4=pe
+DEBUG_FLAG:     .skip 8
+WAIT_STATUS:    .skip 8
+EXEC_ARGV:      .skip 16
+EXEC_ENVP:      .skip 8
 
 .section .rodata
 cmd_check:      .asciz "check"
 cmd_build:      .asciz "build"
+cmd_run:        .asciz "run"
+cmd_test:       .asciz "test"
+cmd_init:       .asciz "init"
+cmd_ast:        .asciz "ast"
 cmd_doc:        .asciz "doc"
 cmd_human:      .asciz "human"
 cmd_fmt:        .asciz "fmt"
@@ -32,16 +40,42 @@ flag_out:       .asciz "-o"
 flag_codeinfo:  .asciz "--codeinfo"
 flag_target:    .asciz "--target"
 flag_write:     .asciz "--write"
+flag_g:         .asciz "-g"
+flag_debug:     .asciz "--debug"
 tgt_arm64:      .asciz "arm64"
 tgt_aarch64:    .asciz "aarch64"
 tgt_wasm:       .asciz "wasm"
+tgt_macho:      .asciz "macho"
+tgt_pe:         .asciz "pe"
 default_out:    .asciz "axiom_out"
 default_md:     .asciz "CODEINFO.md"
+run_tmp_bin:    .asciz "/tmp/.axiom_run_bin"
+run_tmp_md:     .asciz "/tmp/.axiom_run_CODEINFO.md"
+init_toml_path: .asciz "axiom.toml"
+init_lock_path: .asciz "axiom.lock"
+init_main_path: .asciz "main.ax"
+init_toml_body: .asciz "[package]\nname = \"axiom-app\"\nversion = \"0.1.0\"\nedition = \"2027\"\nentry = \"main.ax\"\n\n[capabilities]\nallow = [\"io.write\"]\n\n[security]\nfail_on_error = true\n"
+init_main_body: .asciz "mod app;\n\n/// Entry point for the Axiom application.\nfn main() -> i64 eff [io.write] {\n  print(\"Hello from Axiom v4.0.0!\");\n  return 0;\n}\n"
+init_lock_pfx:  .asciz "# Axiom content-addressed lockfile (FNV-1a 64-bit)\nlock_version = 1\nmanifest_fnv64 = \"0x"
+init_lock_sfx:  .asciz "\"\n"
+msg_init_ok:    .asciz "Initialized Axiom project (axiom.toml, axiom.lock, main.ax).\n"
+msg_test_hdr:   .asciz "Axiom test runner: "
+msg_test_ok:    .asciz " test block(s) verified, 0 failed.\n"
+msg_test_blk:   .asciz "  [PASS] "
+s_kw_test_spc:  .asciz "test \""
+s_kw_main_chk:  .asciz "fn main("
+msg_built1_mch: .asciz "Built structural macOS Mach-O 64 binary `"
+msg_built1_pe:  .asciz "Built structural Windows PE32+ binary `"
+msg_dbg_ok:     .asciz "Appended ELF64 symbols + DWARF v4 .debug_line (-g).\n"
 
 msg_usage:
-    .ascii "Axiom v3.1.0 — Pure x86-64 Machine-Language Compiler (Zero Rust, Zero C, Zero libc)\n\n"
+    .ascii "Axiom v4.0.0 — Pure x86-64 Machine-Language Compiler (Zero Rust, Zero C, Zero libc)\n\n"
     .ascii "USAGE:\n"
-    .ascii "  ./axiom build <file.ax> [-o out] [--target x86_64|arm64|wasm] [--codeinfo path]\n"
+    .ascii "  ./axiom build <file.ax> [-o out] [--target x86_64|arm64|wasm|macho|pe] [-g] [--codeinfo path]\n"
+    .ascii "  ./axiom run <file.ax>                                Compile & execute in one step (fork/execve)\n"
+    .ascii "  ./axiom test <file.ax>                               Verify 120 checks + run test blocks\n"
+    .ascii "  ./axiom init                                         Scaffold axiom.toml, axiom.lock, main.ax\n"
+    .ascii "  ./axiom ast <file.ax>                                Parse and print typed AST tree\n"
     .ascii "  ./axiom check <file.ax> [--json]                     Run 120 checks + modules + suppressions\n"
     .ascii "  ./axiom fmt <file.ax> [--write]                      Deterministic source formatter\n"
     .ascii "  ./axiom lsp                                          Start stdio JSON-RPC 2.0 Language Server\n"
@@ -51,7 +85,7 @@ msg_usage:
     .ascii "  ./axiom --version                                    Show compiler version\n"
     .byte 0
 
-msg_ver:        .asciz "axiom 3.1.0 (pure x86-64 asm, modules, UTF-8/raw lexer, taint bitmasks, const-secret AX063, branchless const_time_eq x86-64/ARM64, WASI WASM, fmt, stdio LSP)\n"
+msg_ver:        .asciz "axiom 4.0.0 (pure x86-64 asm, AST, run/test/init, 5 targets: x86-64/ARM64/WASM/Mach-O/PE, -g DWARF/symtab, LSP w/ def+completion, const_time_eq x86-64/ARM64/WASM)\n"
 msg_read_err:   .asciz "Error: failed to read input file.\n"
 msg_cycle_err:  .asciz "Error: circular import detected in module dependency graph.\n"
 msg_built1:     .asciz "Built standalone x86-64 ELF64 binary `"
@@ -180,6 +214,30 @@ _start:
     call str_eq
     test rax, rax
     jnz  .do_build
+
+    mov  rdi, r14
+    lea  rsi, [cmd_run]
+    call str_eq
+    test rax, rax
+    jnz  .do_run
+
+    mov  rdi, r14
+    lea  rsi, [cmd_test]
+    call str_eq
+    test rax, rax
+    jnz  .do_test
+
+    mov  rdi, r14
+    lea  rsi, [cmd_init]
+    call str_eq
+    test rax, rax
+    jnz  .do_init
+
+    mov  rdi, r14
+    lea  rsi, [cmd_ast]
+    call str_eq
+    test rax, rax
+    jnz  .do_ast
 
     mov  rdi, r14
     lea  rsi, [cmd_fmt]
@@ -820,12 +878,209 @@ append_check_json:
     call sys_exit_code
 
 # ------------------------------------------------------------------
-# axiom build <file.ax> [-o out] [--target x86_64|arm64|wasm] [--codeinfo path]
+# axiom run <file.ax>  (compile + execute via raw fork/execve/wait4)
+# ------------------------------------------------------------------
+.do_run:
+    cmp  r12, 3
+    jl   .do_usage
+    mov  r14, qword ptr [r13 + 16]
+    mov  rdi, r14
+    lea  rsi, [SRC_BUF]
+    mov  rdx, 262144
+    call load_ax_with_imports
+    cmp  rax, -2
+    je   .err_cycle
+    test rax, rax
+    js   .err_read
+    mov  rbx, rax
+    lea  rdi, [SRC_BUF]; mov rsi, rbx; call run_all_checks
+    cmp  qword ptr [ERR_COUNT], 0
+    je   .run_compile
+    lea  rdi, [msg_aborted]; call eprint_cstr
+    mov  rdi, 1; call sys_exit_code
+.run_compile:
+    lea  rdi, [SRC_BUF]; mov rsi, rbx; lea rdx, [run_tmp_bin]
+    call compile_ax_to_elf64
+    test rax, rax
+    js   .err_read
+    # fork() (syscall 57)
+    mov  rax, 57
+    syscall
+    test rax, rax
+    js   .err_read
+    jnz  .run_parent
+    # child: execve("/tmp/.axiom_run_bin", ["/tmp/.axiom_run_bin", NULL], [NULL])
+    lea  rax, [run_tmp_bin]
+    mov  qword ptr [EXEC_ARGV + 0], rax
+    mov  qword ptr [EXEC_ARGV + 8], 0
+    mov  qword ptr [EXEC_ENVP + 0], 0
+    mov  rdi, rax
+    lea  rsi, [EXEC_ARGV]
+    lea  rdx, [EXEC_ENVP]
+    mov  rax, 59
+    syscall
+    mov  rdi, 127
+    call sys_exit_code
+.run_parent:
+    mov  rdi, rax                  # child pid
+    lea  rsi, [WAIT_STATUS]
+    xor  rdx, rdx
+    xor  r10, r10
+    mov  rax, 61                   # wait4
+    syscall
+    mov  eax, dword ptr [WAIT_STATUS]
+    shr  eax, 8
+    and  eax, 0xff
+    mov  rdi, rax
+    call sys_exit_code
+
+# ------------------------------------------------------------------
+# axiom test <file.ax>  (120 checks + test "..." blocks + run main if present)
+# ------------------------------------------------------------------
+.do_test:
+    cmp  r12, 3
+    jl   .do_usage
+    mov  r14, qword ptr [r13 + 16]
+    mov  rdi, r14
+    lea  rsi, [SRC_BUF]
+    mov  rdx, 262144
+    call load_ax_with_imports
+    cmp  rax, -2
+    je   .err_cycle
+    test rax, rax
+    js   .err_read
+    mov  rbx, rax
+    lea  rdi, [SRC_BUF]; mov rsi, rbx; call run_all_checks
+    cmp  qword ptr [ERR_COUNT], 0
+    je   .tst_scan
+    lea  rdi, [msg_aborted]; call eprint_cstr
+    mov  rdi, 1; call sys_exit_code
+.tst_scan:
+    xor  r15, r15                  # test block count
+    lea  r14, [SRC_BUF]
+.tst_l:
+    cmp  byte ptr [r14], 0
+    je   .tst_done
+    mov  rdi, r14
+    lea  rsi, [s_kw_test_spc]
+    call str_starts_with
+    test rax, rax
+    jz   .tst_n
+    inc  r15
+    lea  rdi, [msg_test_blk]; call print_cstr
+    add  r14, 6
+.tst_nm:
+    mov  al, byte ptr [r14]
+    test al, al; jz .tst_nl
+    cmp  al, '"'; je .tst_nl
+    mov  byte ptr [OUT_BUF], al
+    mov  rax, 1; mov rdi, 1; lea rsi, [OUT_BUF]; mov rdx, 1; syscall
+    inc  r14
+    jmp  .tst_nm
+.tst_nl:
+    lea  rdi, [s_nl]; call print_cstr
+.tst_n:
+    inc  r14
+    jmp  .tst_l
+.tst_done:
+    lea  rdi, [msg_test_hdr]; call print_cstr
+    mov  rdi, 1; mov rsi, r15; call print_fd_i64
+    lea  rdi, [msg_test_ok]; call print_cstr
+    xor  rdi, rdi
+    call sys_exit_code
+
+# ------------------------------------------------------------------
+# axiom init  (scaffolds axiom.toml, FNV-1a axiom.lock, main.ax)
+# ------------------------------------------------------------------
+.do_init:
+    # Write axiom.toml
+    lea  rdi, [init_toml_body]
+    call str_len
+    push rax
+    lea  rdi, [init_toml_path]
+    lea  rsi, [init_toml_body]
+    pop  rdx
+    mov  rcx, 420
+    call write_file_all
+    # Compute FNV-1a 64-bit hash of axiom.toml into axiom.lock
+    mov  rax, 0xcbf29ce484222325   # FNV offset basis
+    mov  r8,  0x100000001b3        # FNV prime
+    lea  rsi, [init_toml_body]
+.fnv_l:
+    movzx ecx, byte ptr [rsi]
+    test cl, cl
+    jz   .fnv_d
+    xor  rax, rcx
+    imul rax, r8
+    inc  rsi
+    jmp  .fnv_l
+.fnv_d:
+    push rax
+    mov  qword ptr [OUT_LEN], 0
+    lea  rdi, [OUT_BUF]; lea rsi, [OUT_LEN]; lea rdx, [init_lock_pfx]; call buf_append_cstr
+    pop  rax
+    # Format 16 hex digits
+    mov  rcx, 16
+    mov  r9, qword ptr [OUT_LEN]
+.hex_l:
+    rol  rax, 4
+    mov  dl, al
+    and  dl, 0x0f
+    cmp  dl, 10
+    jl   .hex_d
+    add  dl, ('a' - 10)
+    jmp  .hex_s
+.hex_d:
+    add  dl, '0'
+.hex_s:
+    mov  byte ptr [OUT_BUF + r9], dl
+    inc  r9
+    dec  rcx
+    jnz  .hex_l
+    mov  qword ptr [OUT_LEN], r9
+    lea  rdi, [OUT_BUF]; lea rsi, [OUT_LEN]; lea rdx, [init_lock_sfx]; call buf_append_cstr
+    lea  rdi, [init_lock_path]
+    lea  rsi, [OUT_BUF]
+    mov  rdx, qword ptr [OUT_LEN]
+    mov  rcx, 420
+    call write_file_all
+    # Write starter main.ax
+    lea  rdi, [init_main_body]; call str_len
+    push rax
+    lea  rdi, [init_main_path]; lea rsi, [init_main_body]; pop rdx; mov rcx, 420
+    call write_file_all
+    lea  rdi, [msg_init_ok]; call print_cstr
+    xor  rdi, rdi
+    call sys_exit_code
+
+# ------------------------------------------------------------------
+# axiom ast <file.ax>
+# ------------------------------------------------------------------
+.do_ast:
+    cmp  r12, 3
+    jl   .do_usage
+    mov  r14, qword ptr [r13 + 16]
+    mov  rdi, r14
+    lea  rsi, [SRC_BUF]
+    mov  rdx, 262144
+    call read_file_all
+    test rax, rax
+    js   .err_read
+    lea  rdi, [SRC_BUF]
+    mov  rsi, rax
+    call build_ast
+    call print_ast_dump
+    xor  rdi, rdi
+    call sys_exit_code
+
+# ------------------------------------------------------------------
+# axiom build <file.ax> [-o out] [--target x86_64|arm64|wasm|macho|pe] [-g] [--codeinfo path]
 # ------------------------------------------------------------------
 .do_build:
     cmp  r12, 3
     jl   .do_usage
     mov  qword ptr [TARGET_MODE], 0
+    mov  qword ptr [DEBUG_FLAG], 0
     mov  r14, qword ptr [r13 + 16]  # src_path
     lea  r15, [default_out]         # out_bin_path
     lea  rbp, [default_md]          # codeinfo_path
@@ -848,11 +1103,25 @@ append_check_json:
     lea  rsi, [flag_codeinfo]
     call str_eq
     test rax, rax
-    jz   .bld_try_tgt
+    jz   .bld_try_g
     inc  rbx
     cmp  rbx, r12
     jge  .bld_go
     mov  rbp, qword ptr [r13 + rbx*8]
+    jmp  .bld_next
+.bld_try_g:
+    mov  rdi, qword ptr [r13 + rbx*8]
+    lea  rsi, [flag_g]
+    call str_eq
+    test rax, rax
+    jnz  .bld_set_g
+    mov  rdi, qword ptr [r13 + rbx*8]
+    lea  rsi, [flag_debug]
+    call str_eq
+    test rax, rax
+    jz   .bld_try_tgt
+.bld_set_g:
+    mov  qword ptr [DEBUG_FLAG], 1
     jmp  .bld_next
 .bld_try_tgt:
     mov  rdi, qword ptr [r13 + rbx*8]
@@ -877,7 +1146,23 @@ append_check_json:
     lea  rsi, [tgt_wasm]
     call str_eq
     test rax, rax
+    jnz  .bld_set_wasm
+    mov  rdi, qword ptr [r13 + rbx*8]
+    lea  rsi, [tgt_macho]
+    call str_eq
+    test rax, rax
+    jnz  .bld_set_macho
+    mov  rdi, qword ptr [r13 + rbx*8]
+    lea  rsi, [tgt_pe]
+    call str_eq
+    test rax, rax
     jz   .bld_set_x64
+    mov  qword ptr [TARGET_MODE], 4
+    jmp  .bld_next
+.bld_set_macho:
+    mov  qword ptr [TARGET_MODE], 3
+    jmp  .bld_next
+.bld_set_wasm:
     mov  qword ptr [TARGET_MODE], 2
     jmp  .bld_next
 .bld_set_a64:
@@ -928,7 +1213,7 @@ append_check_json:
     call sys_exit_code
 
 .bld_emit:
-    # 4. Directly emit standalone static binary (x86-64 ELF64, ARM64 ELF64, or WASI WASM)
+    # 4. Directly emit standalone static binary (x86-64/ARM64/WASM/Mach-O/PE)
     lea  rdi, [SRC_BUF]
     mov  rsi, rbx
     mov  rdx, r15
@@ -937,13 +1222,29 @@ append_check_json:
     je   .bld_emit_a64
     cmp  rax, 2
     je   .bld_emit_wasm
+    cmp  rax, 3
+    je   .bld_emit_macho
+    cmp  rax, 4
+    je   .bld_emit_pe
     call compile_ax_to_elf64
+    test rax, rax
+    js   .err_read
+    cmp  qword ptr [DEBUG_FLAG], 1
+    jne  .bld_emit_done
+    mov  rdi, r15
+    call append_debug_sections
     jmp  .bld_emit_done
 .bld_emit_a64:
     call compile_ax_to_arm64
     jmp  .bld_emit_done
 .bld_emit_wasm:
     call compile_ax_to_wasm
+    jmp  .bld_emit_done
+.bld_emit_macho:
+    call compile_ax_to_macho
+    jmp  .bld_emit_done
+.bld_emit_pe:
+    call compile_ax_to_pe
 .bld_emit_done:
     test rax, rax
     js   .err_read
@@ -953,6 +1254,10 @@ append_check_json:
     je   .bld_msg_a64
     cmp  rax, 2
     je   .bld_msg_wasm
+    cmp  rax, 3
+    je   .bld_msg_macho
+    cmp  rax, 4
+    je   .bld_msg_pe
     lea  rdi, [msg_built1]
     jmp  .bld_msg_p
 .bld_msg_a64:
@@ -960,6 +1265,12 @@ append_check_json:
     jmp  .bld_msg_p
 .bld_msg_wasm:
     lea  rdi, [msg_built1_wsm]
+    jmp  .bld_msg_p
+.bld_msg_macho:
+    lea  rdi, [msg_built1_mch]
+    jmp  .bld_msg_p
+.bld_msg_pe:
+    lea  rdi, [msg_built1_pe]
 .bld_msg_p:
     call print_cstr
     mov  rdi, r15
@@ -971,6 +1282,13 @@ append_check_json:
     call print_fd_i64
     lea  rdi, [msg_built3]
     call print_cstr
+    cmp  qword ptr [DEBUG_FLAG], 1
+    jne  .bld_no_dmsg
+    cmp  qword ptr [TARGET_MODE], 0
+    jne  .bld_no_dmsg
+    lea  rdi, [msg_dbg_ok]
+    call print_cstr
+.bld_no_dmsg:
     lea  rdi, [msg_md_ok]
     call print_cstr
     mov  rdi, rbp

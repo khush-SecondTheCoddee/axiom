@@ -1,0 +1,21 @@
+{
+  "name": "axiom-lang",
+  "displayName": "Axiom (.ax) Language Support",
+  "description": "Syntax highlighting and LSP integration for Axiom v4.0.0",
+  "version": "4.0.0",
+  "publisher": "axiom-lang",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": [ "Programming Languages" ],
+  "contributes": {
+    "languages": [{
+      "id": "axiom",
+      "aliases": [ "Axiom", "axiom" ],
+      "extensions": [ ".ax" ]
+    }],
+    "grammars": [{
+      "language": "axiom",
+      "scopeName": "source.axiom",
+      "path": "./syntaxes/axiom.tmLanguage.json"
+    }]
+  }
+}

@@ -1,0 +1,16 @@
+mod std_json;
+
+/// Tagged union representing any RFC 8259 JSON value.
+pub enum JsonValue {
+  Null,
+  Bool(bool),
+  Int(i64),
+  Text(Str),
+}
+
+/// Checks whether a serialized JSON text buffer is non-empty.
+pub fn json_has_payload(buf: Str) -> bool
+  eff [pure]
+{
+  return str_len(buf) > 0;
+}

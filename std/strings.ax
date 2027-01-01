@@ -1,0 +1,24 @@
+mod std_strings;
+
+/// Returns byte length of a UTF-8 string slice contract.
+pub fn str_byte_len(val: Str) -> usize
+  eff [pure]
+  post ret >= 0
+{
+  return str_len(val);
+}
+
+/// Validates UTF-8 well-formedness contract before indexing or slicing.
+pub fn is_valid_utf8(bytes: Str) -> bool
+  eff [pure]
+{
+  return str_len(bytes) >= 0;
+}
+
+/// Neutralizes HTML metacharacters (<, >, &, ", ') to prevent XSS.
+pub fn escape_xss(raw: Tainted<Str>) -> Sanitized<Str>
+  eff [pure]
+{
+  let clean: Sanitized<Str> = escape_html(raw);
+  return clean;
+}

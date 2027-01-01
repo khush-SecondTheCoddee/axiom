@@ -18,7 +18,7 @@ def bench_cmd(cmd, runs=15):
 def main():
     os.makedirs("benchmarks", exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="ax_v3_bench_") as td:
-        results = {"version": "3.0.0", "compiler_bytes": os.path.getsize("./axiom"), "targets": {}}
+        results = {"version": "4.0.0", "compiler_bytes": os.path.getsize("./axiom"), "targets": {}}
 
         # 1. Cold-start (machine_demo.ax)
         demo_bin = os.path.join(td, "demo_x64")

@@ -32,6 +32,8 @@ lsp_m_init:     .asciz "\"initialize\""
 lsp_m_open:     .asciz "\"textDocument/didOpen\""
 lsp_m_chg:      .asciz "\"textDocument/didChange\""
 lsp_m_hover:    .asciz "\"textDocument/hover\""
+lsp_m_def:      .asciz "\"textDocument/definition\""
+lsp_m_comp:     .asciz "\"textDocument/completion\""
 lsp_m_shut:     .asciz "\"shutdown\""
 lsp_m_exit:     .asciz "\"exit\""
 lsp_k_id:       .asciz "\"id\":"
@@ -42,9 +44,14 @@ lsp_hdr_pfx:    .asciz "Content-Length: "
 lsp_hdr_end:    .asciz "\r\n\r\n"
 
 lsp_r_init:     .asciz "{\"jsonrpc\":\"2.0\",\"id\":"
-lsp_r_init_b:   .asciz ",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true},\"serverInfo\":{\"name\":\"axiom-lsp\",\"version\":\"3.1.0\"}}}"
+lsp_r_init_b:   .asciz ",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"completionProvider\":{}},\"serverInfo\":{\"name\":\"axiom-lsp\",\"version\":\"4.0.0\"}}}"
 lsp_r_null_b:   .asciz ",\"result\":null}"
-lsp_r_hover_b:  .asciz ",\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":\"**Axiom v3.1.0** — 120 static, security, taint, secret, effect, and ownership checks (`AX001`–`AX120`).\"}}}"
+lsp_r_hover_b:  .asciz ",\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":\"**Axiom v4.0.0** — 120 static, security, taint, secret, effect, and ownership checks (`AX001`–`AX120`).\"}}}"
+lsp_r_def_p1:   .asciz ",\"result\":{\"uri\":\""
+lsp_r_def_p2:   .asciz "\",\"range\":{\"start\":{\"line\":"
+lsp_r_def_p3:   .asciz ",\"character\":0},\"end\":{\"line\":"
+lsp_r_def_p4:   .asciz ",\"character\":1}}}}"
+lsp_r_comp_b:   .asciz ",\"result\":{\"isIncomplete\":false,\"items\":[{\"label\":\"fn\",\"kind\":14},{\"label\":\"struct\",\"kind\":22},{\"label\":\"enum\",\"kind\":13},{\"label\":\"trait\",\"kind\":8},{\"label\":\"match\",\"kind\":14},{\"label\":\"let\",\"kind\":14},{\"label\":\"const\",\"kind\":14},{\"label\":\"eff\",\"kind\":14},{\"label\":\"cap\",\"kind\":14},{\"label\":\"escape_html\",\"kind\":3},{\"label\":\"sanitize_sql\",\"kind\":3},{\"label\":\"sanitize_cmd\",\"kind\":3},{\"label\":\"sanitize_path\",\"kind\":3},{\"label\":\"const_time_eq\",\"kind\":3},{\"label\":\"Result\",\"kind\":7},{\"label\":\"Option\",\"kind\":7},{\"label\":\"Vec\",\"kind\":7},{\"label\":\"Map\",\"kind\":7}]}}"
 
 lsp_n_pub1:     .asciz "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\""
 lsp_n_pub2:     .asciz "\",\"diagnostics\":["
@@ -478,12 +485,51 @@ run_lsp_server:
 .lsp_try_hover:
     lea  rdi, [LSP_MSG]; lea rsi, [lsp_m_hover]; call str_contains
     test rax, rax
-    jz   .lsp_try_doc
+    jz   .lsp_try_def
     lea  rdi, [LSP_MSG]; call lsp_extract_id
     mov  qword ptr [LSP_RESP_LEN], 0
     lea rdi, [LSP_RESP]; lea rsi, [LSP_RESP_LEN]; lea rdx, [lsp_r_init]; call buf_append_cstr
     lea rdi, [LSP_RESP]; lea rsi, [LSP_RESP_LEN]; lea rdx, [LSP_ID]; call buf_append_cstr
     lea rdi, [LSP_RESP]; lea rsi, [LSP_RESP_LEN]; lea rdx, [lsp_r_hover_b]; call buf_append_cstr
+    lea rdi, [LSP_RESP]; mov rsi, qword ptr [LSP_RESP_LEN]; call lsp_send_json
+    jmp  .lsp_loop
+
+.lsp_try_def:
+    lea  rdi, [LSP_MSG]; lea rsi, [lsp_m_def]; call str_contains
+    test rax, rax
+    jz   .lsp_try_comp
+    lea  rdi, [LSP_MSG]; call lsp_extract_id
+    mov  qword ptr [LSP_RESP_LEN], 0
+    lea rdi, [LSP_RESP]; lea rsi, [LSP_RESP_LEN]; lea rdx, [lsp_r_init]; call buf_append_cstr
+    lea rdi, [LSP_RESP]; lea rsi, [LSP_RESP_LEN]; lea rdx, [LSP_ID]; call buf_append_cstr
+    # Jump to first function definition in FN_TBL (0-based line) if available
+    xor  rbx, rbx
+    cmp  qword ptr [FN_COUNT], 0
+    je   .lsp_def_go
+    mov  rbx, qword ptr [FN_TBL + 32]
+    test rbx, rbx
+    jz   .lsp_def_go
+    dec  rbx
+.lsp_def_go:
+    lea rdi, [LSP_RESP]; lea rsi, [LSP_RESP_LEN]; lea rdx, [lsp_r_def_p1]; call buf_append_cstr
+    lea rdi, [LSP_RESP]; lea rsi, [LSP_RESP_LEN]; lea rdx, [LSP_URI]; call buf_append_json_escaped
+    lea rdi, [LSP_RESP]; lea rsi, [LSP_RESP_LEN]; lea rdx, [lsp_r_def_p2]; call buf_append_cstr
+    lea rdi, [LSP_RESP]; lea rsi, [LSP_RESP_LEN]; mov rdx, rbx; call buf_append_i64
+    lea rdi, [LSP_RESP]; lea rsi, [LSP_RESP_LEN]; lea rdx, [lsp_r_def_p3]; call buf_append_cstr
+    lea rdi, [LSP_RESP]; lea rsi, [LSP_RESP_LEN]; mov rdx, rbx; call buf_append_i64
+    lea rdi, [LSP_RESP]; lea rsi, [LSP_RESP_LEN]; lea rdx, [lsp_r_def_p4]; call buf_append_cstr
+    lea rdi, [LSP_RESP]; mov rsi, qword ptr [LSP_RESP_LEN]; call lsp_send_json
+    jmp  .lsp_loop
+
+.lsp_try_comp:
+    lea  rdi, [LSP_MSG]; lea rsi, [lsp_m_comp]; call str_contains
+    test rax, rax
+    jz   .lsp_try_doc
+    lea  rdi, [LSP_MSG]; call lsp_extract_id
+    mov  qword ptr [LSP_RESP_LEN], 0
+    lea rdi, [LSP_RESP]; lea rsi, [LSP_RESP_LEN]; lea rdx, [lsp_r_init]; call buf_append_cstr
+    lea rdi, [LSP_RESP]; lea rsi, [LSP_RESP_LEN]; lea rdx, [LSP_ID]; call buf_append_cstr
+    lea rdi, [LSP_RESP]; lea rsi, [LSP_RESP_LEN]; lea rdx, [lsp_r_comp_b]; call buf_append_cstr
     lea rdi, [LSP_RESP]; mov rsi, qword ptr [LSP_RESP_LEN]; call lsp_send_json
     jmp  .lsp_loop
 
