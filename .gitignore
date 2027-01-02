@@ -1,6 +1,6 @@
 *.o
 *.out
-axiom
-axiom_out
+/axiom
+/axiom_out
 /tmp/
 android/dist/
