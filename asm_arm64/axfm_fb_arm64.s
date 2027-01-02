@@ -43,7 +43,7 @@
 
 .equ AT_FDCWD,        -100
 .equ O_RDONLY,        0
-.equ O_DIRECTORY,     0x10000
+.equ O_DIRECTORY,     0x4000     // ARM64 Linux O_DIRECTORY = 040000 (octal) = 0x4000 (x86-64 is 0x10000)
 .equ DT_DIR,          4
 .equ DT_REG,          8
 

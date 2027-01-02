@@ -29,7 +29,8 @@ pub const O_WRONLY: i64 = 1;
 pub const O_RDWR: i64 = 2;
 pub const O_CREAT: i64 = 64;
 pub const O_TRUNC: i64 = 512;
-pub const O_DIRECTORY: i64 = 65536;
+pub const O_DIRECTORY: i64 = 16384;     // AArch64 Linux O_DIRECTORY = 040000 (octal)
+pub const O_DIRECTORY_X64: i64 = 65536; // x86-64 Linux O_DIRECTORY = 0200000 (octal)
 pub const DT_DIR: i64 = 4;
 pub const DT_REG: i64 = 8;
 
