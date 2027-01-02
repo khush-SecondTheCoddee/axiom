@@ -50,4 +50,7 @@ PATH=/nonexistent "$AXIOM" build "ax_vault/lib.ax" --target arm64 --shared -o "d
 "$AXIOM" check "ax_qr/lib.ax" --strict --json > /dev/null
 "$AXIOM" doc "ax_qr/lib.ax" -o "ax_qr/CODEINFO.md" > /dev/null
 PATH=/nonexistent "$AXIOM" build "ax_qr/lib.ax" --target arm64 --shared -o "dist/libax_qr_a64.so" > /dev/null
-echo "Built & verified all 15 ARM64 ET_DYN libraries in apps/dist/"
+"$AXIOM" check "ax_store/lib.ax" --strict --json > /dev/null
+"$AXIOM" doc "ax_store/lib.ax" -o "ax_store/CODEINFO.md" > /dev/null
+PATH=/nonexistent "$AXIOM" build "ax_store/lib.ax" --target arm64 --shared -o "dist/libax_store_a64.so" > /dev/null
+echo "Built & verified all 16 ARM64 ET_DYN libraries in apps/dist/"

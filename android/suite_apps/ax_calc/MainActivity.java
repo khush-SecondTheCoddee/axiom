@@ -1,15 +1,16 @@
 package dev.axiom.calc;
 
 import android.app.Activity;
-import android.graphics.Color;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.widget.Button;
 import android.widget.GridLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import dev.axiom.ui.AxiomUi;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -34,74 +35,87 @@ public final class MainActivity extends Activity {
     private native long nativeAbs(long a);
 
     private static final int ACCENT = 0xffa78bfa;
+    private AxiomUi ui;
     private String expr = "";
     private String lastOp = "";
-    private double acc = 0;
+    private double acc = 0, memory = 0;
     private boolean fresh = true;
-    private TextView display, subDisp, histView;
+    private TextView display, subDisp, histView, memPill;
     private final List<String> history = new ArrayList<>();
-
-    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
-    private GradientDrawable box(int fill, int stroke, int rad) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(fill); d.setCornerRadius(dp(rad));
-        if (stroke != 0) d.setStroke(2, stroke);
-        return d;
-    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        ui = new AxiomUi(this, ACCENT);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(0xff0d1117);
-        root.setPadding(dp(12), dp(36), dp(12), dp(14));
+        root.setBackgroundColor(ui.bg);
+        ui.applySafeInsets(root, 12, 10, 12);
 
-        TextView hdr = new TextView(this);
-        hdr.setText("Axiom Calc  •  " + (nativeReady ? "ARM64 i64 LIVE (v" + nativeVersion() + ")" : "JAVA"));
-        hdr.setTextColor(nativeReady ? 0xff3fb950 : 0xff8b949e);
-        hdr.setTextSize(11.5f);
-        hdr.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        root.addView(hdr);
+        root.addView(ui.header("=", "Axiom Calc",
+                nativeReady ? "ARM64 i64 v" + nativeVersion() + " • Scientific" : "Scientific", nativeReady));
+
+        // History + memory card
+        LinearLayout screen = ui.card(14);
+        LinearLayout topMeta = new LinearLayout(this);
+        topMeta.setOrientation(LinearLayout.HORIZONTAL);
+        topMeta.setGravity(Gravity.CENTER_VERTICAL);
+        memPill = ui.pill("M: 0", ui.textDim);
+        topMeta.addView(memPill);
+        Button cpBtn = ui.secondaryBtn("Copy", ui.accent);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, ui.dp(28));
+        clp.leftMargin = ui.dp(8);
+        cpBtn.setPadding(ui.dp(10), ui.dp(2), ui.dp(10), ui.dp(2));
+        cpBtn.setTextSize(11f);
+        cpBtn.setLayoutParams(clp);
+        cpBtn.setOnClickListener(v -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("calc", display.getText()));
+                ui.toast("Copied " + display.getText());
+            }
+        });
+        topMeta.addView(cpBtn);
+        screen.addView(topMeta);
 
         histView = new TextView(this);
-        histView.setTextColor(0xff8b949e);
+        histView.setTextColor(ui.textDim);
         histView.setTextSize(12f);
         histView.setTypeface(Typeface.MONOSPACE);
         histView.setGravity(Gravity.END);
-        histView.setPadding(dp(6), dp(6), dp(6), dp(2));
-        root.addView(histView);
+        histView.setMinLines(2);
+        histView.setPadding(0, ui.dp(6), 0, ui.dp(2));
+        screen.addView(histView);
 
-        LinearLayout screen = new LinearLayout(this);
-        screen.setOrientation(LinearLayout.VERTICAL);
-        screen.setBackground(box(0xff161b22, 0xff30363d, 14));
-        screen.setPadding(dp(14), dp(12), dp(14), dp(12));
         subDisp = new TextView(this);
-        subDisp.setText("");
-        subDisp.setTextColor(0xff8b949e);
-        subDisp.setTextSize(15f);
+        subDisp.setTextColor(ui.accent);
+        subDisp.setTextSize(14f);
         subDisp.setGravity(Gravity.END);
         subDisp.setTypeface(Typeface.MONOSPACE);
+        screen.addView(subDisp);
+
         display = new TextView(this);
         display.setText("0");
-        display.setTextColor(0xffe6edf3);
+        display.setTextColor(ui.text);
         display.setTextSize(38f);
         display.setGravity(Gravity.END);
         display.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         display.setSingleLine(true);
-        screen.addView(subDisp);
         screen.addView(display);
-        root.addView(screen);
+        root.addView(screen, ui.matchWrap(0, 10));
 
+        // Memory + scientific strip
         GridLayout grid = new GridLayout(this);
         grid.setColumnCount(4);
         LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
-        glp.topMargin = dp(10);
         grid.setLayoutParams(glp);
 
         String[] keys = {
+            "MC", "MR", "M+", "π",
+            "sin","cos","ln", "n!",
             "x²", "x³", "√",  "|x|",
             "C",  "⌫",  "%",  "÷",
             "7",  "8",  "9",  "×",
@@ -109,23 +123,26 @@ public final class MainActivity extends Activity {
             "1",  "2",  "3",  "+",
             "±",  "0",  ".",  "="
         };
-        int cw = (getResources().getDisplayMetrics().widthPixels - dp(40)) / 4;
+        int cw = (getResources().getDisplayMetrics().widthPixels - ui.dp(32)) / 4;
         for (String k : keys) {
             Button b = new Button(this);
-            b.setText(k);
-            b.setAllCaps(false);
-            b.setTextSize(20f);
+            b.setText(k); b.setAllCaps(false);
+            b.setTextSize(k.length() > 2 ? 14f : 18f);
             b.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            int fill = 0xff161b22, stroke = 0xff30363d, tc = 0xffe6edf3;
-            if (k.equals("=")) { fill = ACCENT; stroke = 0; tc = 0xff0d1117; }
-            else if ("+-×÷%".contains(k)) { fill = 0xff1f2430; tc = ACCENT; }
-            else if (k.equals("C")) { tc = 0xfff85149; }
-            b.setBackground(box(fill, stroke, 12));
+            b.setStateListAnimator(null);
+            int fill = ui.surface, stroke = ui.border, tc = ui.text;
+            if (k.equals("=")) { fill = ui.accent; stroke = 0; tc = ui.onAccent; }
+            else if ("+-×÷%".contains(k)) { fill = ui.alpha(ui.accent, 34); stroke = ui.alpha(ui.accent, 90); tc = ui.accent; }
+            else if (k.equals("C")) { fill = ui.alpha(ui.danger, 28); stroke = ui.alpha(ui.danger, 80); tc = ui.danger; }
+            else if (k.startsWith("M") || "sin cos ln n! π x² x³ √ |x|".contains(k)) {
+                fill = ui.surface2; tc = ui.textDim; b.setTextSize(14f);
+            }
+            b.setBackground(ui.ripple(fill, stroke, 12));
             b.setTextColor(tc);
             GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
-            lp.width = cw - dp(4);
-            lp.height = dp(60);
-            lp.setMargins(dp(2), dp(3), dp(2), dp(3));
+            lp.width = cw - ui.dp(4);
+            lp.height = ui.dp(50);
+            lp.setMargins(ui.dp(2), ui.dp(2), ui.dp(2), ui.dp(2));
             b.setLayoutParams(lp);
             b.setOnClickListener(v -> press(k));
             grid.addView(b);
@@ -182,6 +199,11 @@ public final class MainActivity extends Activity {
         acc = out;
     }
 
+    private void unary(String label, double v, double r) {
+        pushHist(label + "(" + fmt(v) + ") = " + fmt(r));
+        expr = fmt(r); fresh = true; display.setText(expr);
+    }
+
     private void press(String k) {
         if ("0123456789".contains(k)) {
             if (fresh) { expr = k; fresh = false; }
@@ -191,41 +213,52 @@ public final class MainActivity extends Activity {
             if (fresh) { expr = "0."; fresh = false; }
             else if (!expr.contains(".")) expr += ".";
             display.setText(expr);
+        } else if (k.equals("π")) {
+            expr = fmt(Math.PI); fresh = false; display.setText(expr);
+        } else if (k.equals("MC")) {
+            memory = 0; memPill.setText("M: 0"); ui.toast("Memory cleared");
+        } else if (k.equals("MR")) {
+            expr = fmt(memory); fresh = false; display.setText(expr);
+        } else if (k.equals("M+")) {
+            memory += currentNum(); memPill.setText("M: " + fmt(memory));
         } else if (k.equals("C")) {
-            expr = ""; lastOp = ""; acc = 0; fresh = true;
-            display.setText("0"); subDisp.setText("");
+            expr = ""; lastOp = ""; acc = 0; fresh = true; display.setText("0"); subDisp.setText("");
         } else if (k.equals("⌫")) {
             if (!expr.isEmpty()) expr = expr.substring(0, expr.length() - 1);
             display.setText(expr.isEmpty() ? "0" : expr);
         } else if (k.equals("±")) {
-            double v = -currentNum();
-            expr = fmt(v); fresh = false; display.setText(expr);
+            expr = fmt(-currentNum()); fresh = false; display.setText(expr);
         } else if (k.equals("x²")) {
             double v = currentNum();
-            double r = (nativeReady && isInt(v)) ? nativeSq((long) Math.rint(v)) : (v * v);
-            pushHist(fmt(v) + "² = " + fmt(r)); expr = fmt(r); fresh = true; display.setText(expr);
+            unary("sq", v, (nativeReady && isInt(v)) ? nativeSq((long) Math.rint(v)) : v * v);
         } else if (k.equals("x³")) {
             double v = currentNum();
-            double r = (nativeReady && isInt(v)) ? nativeCube((long) Math.rint(v)) : (v * v * v);
-            pushHist(fmt(v) + "³ = " + fmt(r)); expr = fmt(r); fresh = true; display.setText(expr);
+            unary("cb", v, (nativeReady && isInt(v)) ? nativeCube((long) Math.rint(v)) : v * v * v);
         } else if (k.equals("|x|")) {
             double v = currentNum();
-            double r = (nativeReady && isInt(v)) ? nativeAbs((long) Math.rint(v)) : Math.abs(v);
-            pushHist("|" + fmt(v) + "| = " + fmt(r)); expr = fmt(r); fresh = true; display.setText(expr);
+            unary("abs", v, (nativeReady && isInt(v)) ? nativeAbs((long) Math.rint(v)) : Math.abs(v));
         } else if (k.equals("√")) {
+            double v = currentNum(); unary("√", v, v < 0 ? Double.NaN : Math.sqrt(v));
+        } else if (k.equals("sin")) {
+            double v = currentNum(); unary("sin", v, Math.sin(Math.toRadians(v)));
+        } else if (k.equals("cos")) {
+            double v = currentNum(); unary("cos", v, Math.cos(Math.toRadians(v)));
+        } else if (k.equals("ln")) {
+            double v = currentNum(); unary("ln", v, v <= 0 ? Double.NaN : Math.log(v));
+        } else if (k.equals("n!")) {
             double v = currentNum();
-            double r = v < 0 ? Double.NaN : Math.sqrt(v);
-            pushHist("√" + fmt(v) + " = " + fmt(r)); expr = fmt(r); fresh = true; display.setText(expr);
+            if (!isInt(v) || v < 0 || v > 20) unary("fact", v, Double.NaN);
+            else {
+                long f = 1; for (long i = 2; i <= (long) v; i++) f = nativeReady ? nativeMul(f, i) : f * i;
+                unary("fact", v, f);
+            }
         } else if ("+-×÷%".contains(k)) {
             if (!fresh || lastOp.isEmpty()) evalPending(currentNum());
             lastOp = k; fresh = true; expr = "";
-            subDisp.setText(fmt(acc) + " " + lastOp);
-            display.setText(fmt(acc));
+            subDisp.setText(fmt(acc) + " " + lastOp); display.setText(fmt(acc));
         } else if (k.equals("=")) {
             evalPending(currentNum());
-            lastOp = ""; fresh = true; expr = "";
-            subDisp.setText("");
-            display.setText(fmt(acc));
+            lastOp = ""; fresh = true; expr = ""; subDisp.setText(""); display.setText(fmt(acc));
         }
     }
 }

@@ -7,9 +7,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
-import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.ContactsContract;
@@ -21,6 +19,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import dev.axiom.ui.AxiomUi;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -40,82 +39,70 @@ public final class MainActivity extends Activity {
 
     private static final int ACCENT = 0xfff472b6;
     private static final int REQ_CONTACTS = 301;
+    private AxiomUi ui;
     private SharedPreferences prefs;
     private JSONArray contacts = new JSONArray();
     private EditText search;
-    private LinearLayout listBox;
+    private LinearLayout listBox, filterBar;
     private TextView stats;
+    private int bucketFilter = -1; // -1=All, 0..3 = A-F/G-M/N-S/T-Z
 
-    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
-    private GradientDrawable box(int fill, int stroke, int rad) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(fill); d.setCornerRadius(dp(rad));
-        if (stroke != 0) d.setStroke(2, stroke);
-        return d;
-    }
-
-    private void load() {
-        try { contacts = new JSONArray(prefs.getString("contacts", "[]")); }
-        catch (Exception ignored) { contacts = new JSONArray(); }
-    }
+    private void load() { try { contacts = new JSONArray(prefs.getString("contacts", "[]")); } catch (Exception ignored) { contacts = new JSONArray(); } }
     private void save() { prefs.edit().putString("contacts", contacts.toString()).apply(); }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        ui = new AxiomUi(this, ACCENT);
         prefs = getSharedPreferences("ax_contacts", MODE_PRIVATE);
         load();
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(0xff0d1117);
-        root.setPadding(dp(14), dp(36), dp(14), dp(16));
+        root.setBackgroundColor(ui.bg);
+        ui.applySafeInsets(root, 14, 12, 12);
 
-        LinearLayout hdr = new LinearLayout(this);
-        hdr.setOrientation(LinearLayout.HORIZONTAL);
-        hdr.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = new TextView(this);
-        title.setText("Axiom Contacts");
-        title.setTextColor(0xffe6edf3); title.setTextSize(24f);
-        title.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        title.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        Button addBtn = new Button(this);
-        addBtn.setText("+ Add"); addBtn.setAllCaps(false); addBtn.setTextColor(0xff0d1117);
-        addBtn.setBackground(box(ACCENT, 0, 8));
-        addBtn.setOnClickListener(v -> editContact(-1));
-        hdr.addView(title); hdr.addView(addBtn);
-        root.addView(hdr);
+        root.addView(ui.header("P", "Axiom Contacts",
+                nativeReady ? "ARM64 v" + nativeVersion() + " • vCard Sync" : "vCard Sync", nativeReady));
 
-        stats = new TextView(this);
-        stats.setTextColor(0xff3fb950); stats.setTextSize(11.5f); stats.setTypeface(Typeface.MONOSPACE);
-        stats.setPadding(0, dp(2), 0, dp(8));
-        root.addView(stats);
-
-        search = new EditText(this);
-        search.setHint("Search name or phone...");
-        search.setTextColor(Color.WHITE); search.setHintTextColor(0xff8b949e);
-        search.setSingleLine(true);
-        search.setBackground(box(0xff161b22, 0xff30363d, 10));
-        search.setPadding(dp(12), dp(8), dp(12), dp(8));
+        LinearLayout top = new LinearLayout(this); top.setOrientation(LinearLayout.HORIZONTAL);
+        search = new EditText(this); search.setHint("Search name or phone..."); search.setSingleLine(true);
+        search.setTextColor(ui.text); search.setHintTextColor(ui.textDim);
+        search.setBackground(ui.round(ui.surface, ui.border, 12));
+        search.setPadding(ui.dp(12), ui.dp(9), ui.dp(12), ui.dp(9));
+        search.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         search.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int st, int c, int a) {}
             public void onTextChanged(CharSequence s, int st, int b, int c) { render(); }
             public void afterTextChanged(Editable e) {}
         });
-        root.addView(search);
+        Button addBtn = ui.primaryBtn("+ Add");
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, ui.dp(42));
+        alp.leftMargin = ui.dp(8); addBtn.setLayoutParams(alp);
+        addBtn.setOnClickListener(v -> editContact(-1));
+        top.addView(search); top.addView(addBtn);
+        root.addView(top, ui.matchWrap(0, 8));
 
-        Button imp = new Button(this);
-        imp.setText("Import Phone Contacts"); imp.setAllCaps(false); imp.setTextColor(ACCENT);
-        imp.setBackground(box(0xff161b22, ACCENT, 8));
-        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        ilp.topMargin = dp(8); ilp.bottomMargin = dp(8); imp.setLayoutParams(ilp);
+        LinearLayout act = new LinearLayout(this); act.setOrientation(LinearLayout.HORIZONTAL);
+        Button imp = ui.secondaryBtn("Import Device", ui.accent);
+        imp.setLayoutParams(new LinearLayout.LayoutParams(0, ui.dp(36), 1f));
         imp.setOnClickListener(v -> {
-            if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED)
                 requestPermissions(new String[]{Manifest.permission.READ_CONTACTS}, REQ_CONTACTS);
-            } else importFromDevice();
+            else importFromDevice();
         });
-        root.addView(imp);
+        Button vcf = ui.secondaryBtn("Export .vcf", ui.ok);
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(0, ui.dp(36), 1f);
+        vlp.leftMargin = ui.dp(6); vcf.setLayoutParams(vlp);
+        vcf.setOnClickListener(v -> exportVcard());
+        act.addView(imp); act.addView(vcf);
+        root.addView(act, ui.matchWrap(0, 8));
+
+        filterBar = new LinearLayout(this); filterBar.setOrientation(LinearLayout.HORIZONTAL);
+        root.addView(filterBar, ui.matchWrap(0, 6));
+
+        stats = new TextView(this); stats.setTextColor(ui.textDim); stats.setTextSize(11.5f); stats.setTypeface(Typeface.MONOSPACE);
+        root.addView(stats, ui.matchWrap(0, 6));
 
         ScrollView scroll = new ScrollView(this);
         scroll.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -124,6 +111,24 @@ public final class MainActivity extends Activity {
 
         setContentView(root);
         render();
+    }
+
+    private void exportVcard() {
+        if (contacts.length() == 0) { ui.toast("No contacts to export"); return; }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < contacts.length(); i++) {
+            try {
+                JSONObject o = contacts.getJSONObject(i);
+                sb.append("BEGIN:VCARD\nVERSION:3.0\nFN:").append(o.optString("name"))
+                        .append("\nTEL:").append(o.optString("phone"));
+                String em = o.optString("email");
+                if (!em.isEmpty()) sb.append("\nEMAIL:").append(em);
+                sb.append("\nEND:VCARD\n");
+            } catch (Exception ignored) {}
+        }
+        Intent s = new Intent(Intent.ACTION_SEND);
+        s.setType("text/vcard"); s.putExtra(Intent.EXTRA_TEXT, sb.toString());
+        startActivity(Intent.createChooser(s, "Export Contacts (.vcf)"));
     }
 
     @Override
@@ -141,97 +146,82 @@ public final class MainActivity extends Activity {
             while (c != null && c.moveToNext() && added < 100) {
                 String nm = c.getString(0), num = c.getString(1);
                 if (nm == null || num == null) continue;
-                JSONObject o = new JSONObject();
-                o.put("name", nm); o.put("phone", num); o.put("email", "");
+                JSONObject o = new JSONObject(); o.put("name", nm); o.put("phone", num); o.put("email", "");
                 contacts.put(o); added++;
             }
-            save();
+            save(); ui.toast("Imported " + added + " contacts");
         } catch (Exception ignored) {}
         render();
     }
 
     private void editContact(final int idx) {
         String n0 = "", p0 = "", e0 = "";
-        if (idx >= 0) try {
-            JSONObject o = contacts.getJSONObject(idx);
-            n0 = o.optString("name"); p0 = o.optString("phone"); e0 = o.optString("email");
-        } catch (Exception ignored) {}
-        LinearLayout form = new LinearLayout(this);
-        form.setOrientation(LinearLayout.VERTICAL); form.setPadding(dp(16), dp(12), dp(16), dp(4));
-        EditText ni = new EditText(this); ni.setHint("Full Name"); ni.setText(n0); ni.setTextColor(Color.WHITE); ni.setHintTextColor(0xff8b949e);
-        EditText pi = new EditText(this); pi.setHint("Phone"); pi.setText(p0); pi.setTextColor(Color.WHITE); pi.setHintTextColor(0xff8b949e);
-        EditText ei = new EditText(this); ei.setHint("Email (optional)"); ei.setText(e0); ei.setTextColor(Color.WHITE); ei.setHintTextColor(0xff8b949e);
+        if (idx >= 0) try { JSONObject o = contacts.getJSONObject(idx); n0 = o.optString("name"); p0 = o.optString("phone"); e0 = o.optString("email"); } catch (Exception ignored) {}
+        LinearLayout form = new LinearLayout(this); form.setOrientation(LinearLayout.VERTICAL); form.setPadding(ui.dp(18), ui.dp(12), ui.dp(18), ui.dp(4));
+        EditText ni = new EditText(this); ni.setHint("Full Name"); ni.setText(n0); ni.setTextColor(ui.text); ni.setHintTextColor(ui.textDim);
+        EditText pi = new EditText(this); pi.setHint("Phone"); pi.setText(p0); pi.setTextColor(ui.text); pi.setHintTextColor(ui.textDim);
+        EditText ei = new EditText(this); ei.setHint("Email (optional)"); ei.setText(e0); ei.setTextColor(ui.text); ei.setHintTextColor(ui.textDim);
         form.addView(ni); form.addView(pi); form.addView(ei);
-
-        AlertDialog.Builder b = new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+        AlertDialog.Builder b = new AlertDialog.Builder(this,
+                ui.dark ? android.R.style.Theme_Material_Dialog_Alert : android.R.style.Theme_Material_Light_Dialog_Alert)
                 .setTitle(idx < 0 ? "Add Contact" : "Edit Contact").setView(form)
                 .setPositiveButton("Save", (d, w) -> {
                     String n = ni.getText().toString().trim(), p = pi.getText().toString().trim(), e = ei.getText().toString().trim();
                     if (n.isEmpty() || p.isEmpty()) return;
-                    try {
-                        JSONObject o = new JSONObject(); o.put("name", n); o.put("phone", p); o.put("email", e);
-                        if (idx < 0) contacts.put(o); else contacts.put(idx, o);
-                        save(); render();
-                    } catch (Exception ignored) {}
+                    try { JSONObject o = new JSONObject(); o.put("name", n); o.put("phone", p); o.put("email", e); if (idx < 0) contacts.put(o); else contacts.put(idx, o); save(); render(); } catch (Exception ignored) {}
                 }).setNegativeButton("Cancel", null);
-        if (idx >= 0) {
-            b.setNeutralButton("Delete", (d, w) -> {
-                JSONArray next = new JSONArray();
-                for (int i = 0; i < contacts.length(); i++) if (i != idx) try { next.put(contacts.get(i)); } catch (Exception ignored) {}
-                contacts = next; save(); render();
-            });
-        }
+        if (idx >= 0) b.setNeutralButton("Delete", (d, w) -> {
+            JSONArray next = new JSONArray();
+            for (int i = 0; i < contacts.length(); i++) if (i != idx) try { next.put(contacts.get(i)); } catch (Exception ignored) {}
+            contacts = next; save(); render();
+        });
         b.show();
     }
 
     private void render() {
+        filterBar.removeAllViews();
+        String[] labels = {"All", "A–F", "G–M", "N–S", "T–Z"};
+        for (int i = 0; i < labels.length; i++) {
+            final int bf = i - 1;
+            Button b = ui.chipBtn(labels[i], bucketFilter == bf);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ui.dp(32), 1f);
+            lp.setMargins(ui.dp(2), 0, ui.dp(2), 0); b.setLayoutParams(lp);
+            b.setOnClickListener(v -> { bucketFilter = bf; render(); });
+            filterBar.addView(b);
+        }
         String q = search.getText().toString().trim().toLowerCase();
         listBox.removeAllViews();
         int shown = 0;
         for (int i = 0; i < contacts.length(); i++) {
             final int idx = i;
-            JSONObject o;
-            try { o = contacts.getJSONObject(i); } catch (Exception e) { continue; }
+            JSONObject o; try { o = contacts.getJSONObject(i); } catch (Exception e) { continue; }
             String nm = o.optString("name"), ph = o.optString("phone"), em = o.optString("email");
+            int ch = nm.isEmpty() ? 65 : Character.toUpperCase(nm.charAt(0));
+            long bkt = nativeReady ? nativeBucket(ch) : 0;
+            if (bucketFilter >= 0 && bkt != bucketFilter) continue;
             if (!q.isEmpty() && !nm.toLowerCase().contains(q) && !ph.toLowerCase().contains(q)) continue;
             shown++;
             String digitsOnly = ph.replaceAll("[^0-9]", "");
             boolean valid = nativeReady ? (nativeValidLen(digitsOnly.length()) == 1) : (digitsOnly.length() >= 7 && digitsOnly.length() <= 15);
-            int ch = nm.isEmpty() ? 65 : Character.toUpperCase(nm.charAt(0));
-            long bkt = nativeReady ? nativeBucket(ch) : 0;
 
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL); row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setBackground(box(0xff161b22, 0xff30363d, 10));
-            row.setPadding(dp(12), dp(10), dp(8), dp(10));
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            rlp.bottomMargin = dp(8); row.setLayoutParams(rlp);
-            row.setOnClickListener(v -> editContact(idx));
-
+            LinearLayout card = ui.card(12);
+            LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL); row.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout meta = new LinearLayout(this); meta.setOrientation(LinearLayout.VERTICAL);
             meta.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-            TextView tv1 = new TextView(this); tv1.setText(nm); tv1.setTextColor(0xffe6edf3); tv1.setTextSize(15.5f); tv1.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-            TextView tv2 = new TextView(this); tv2.setText(ph + (valid ? " ✓" : " ?") + " • G" + bkt + (em.isEmpty() ? "" : " • " + em));
-            tv2.setTextColor(valid ? 0xff8b949e : 0xfff59e0b); tv2.setTextSize(12f); tv2.setTypeface(Typeface.MONOSPACE);
+            TextView tv1 = new TextView(this); tv1.setText(nm); tv1.setTextColor(ui.text); tv1.setTextSize(15.5f); tv1.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            TextView tv2 = new TextView(this); tv2.setText(ph + (valid ? " ✓" : " ?") + (em.isEmpty() ? "" : "\n" + em));
+            tv2.setTextColor(valid ? ui.textDim : ui.warn); tv2.setTextSize(12f); tv2.setTypeface(Typeface.MONOSPACE);
             meta.addView(tv1); meta.addView(tv2);
-
-            Button call = mini("Call", ACCENT);
+            Button call = ui.secondaryBtn("Call", ui.ok); call.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
             call.setOnClickListener(v -> { try { startActivity(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + ph))); } catch (Exception ignored) {} });
-            Button sms = mini("SMS", 0xff58a6ff);
+            Button sms = ui.secondaryBtn("SMS", ui.accent); sms.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, ui.dp(34));
+            slp.leftMargin = ui.dp(4); sms.setLayoutParams(slp);
             sms.setOnClickListener(v -> { try { startActivity(new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + ph))); } catch (Exception ignored) {} });
             row.addView(meta); row.addView(call); row.addView(sms);
-            listBox.addView(row);
+            card.addView(row); card.setOnClickListener(v -> editContact(idx));
+            listBox.addView(card, ui.matchWrap(0, 8));
         }
-        stats.setText((nativeReady ? "ARM64 LIVE (v" + nativeVersion() + ")" : "JAVA") + " • " + shown + " contacts");
-    }
-
-    private Button mini(String t, int col) {
-        Button b = new Button(this);
-        b.setText(t); b.setAllCaps(false); b.setTextSize(11.5f); b.setTextColor(0xff0d1117);
-        b.setBackground(box(col, 0, 7)); b.setPadding(dp(8), dp(4), dp(8), dp(4));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34));
-        lp.leftMargin = dp(4); b.setLayoutParams(lp);
-        return b;
+        stats.setText(shown + " / " + contacts.length() + " contacts");
     }
 }

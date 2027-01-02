@@ -2,10 +2,8 @@ package dev.axiom.tasks;
 
 import android.app.Activity;
 import android.content.SharedPreferences;
-import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.widget.Button;
@@ -15,6 +13,7 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import dev.axiom.ui.AxiomUi;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -33,193 +32,148 @@ public final class MainActivity extends Activity {
     private native long nativeWeight(long prio, long overdue);
 
     private static final int ACCENT = 0xff34d399;
+    private AxiomUi ui;
     private SharedPreferences prefs;
     private JSONArray tasks = new JSONArray();
-    private LinearLayout listBox;
+    private LinearLayout listBox, fRow;
     private TextView statsTxt;
     private ProgressBar bar;
     private EditText input;
-    private int filter = 0; // 0=All, 1=Active, 2=Done
-    private int prioSel = 2;
+    private int filter = 0, prioSel = 2;
 
-    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
-    private GradientDrawable box(int fill, int stroke, int rad) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(fill); d.setCornerRadius(dp(rad));
-        if (stroke != 0) d.setStroke(2, stroke);
-        return d;
-    }
-
-    private void load() {
-        try { tasks = new JSONArray(prefs.getString("tasks", "[]")); }
-        catch (Exception ignored) { tasks = new JSONArray(); }
-    }
+    private void load() { try { tasks = new JSONArray(prefs.getString("tasks", "[]")); } catch (Exception ignored) { tasks = new JSONArray(); } }
     private void save() { prefs.edit().putString("tasks", tasks.toString()).apply(); }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        ui = new AxiomUi(this, ACCENT);
         prefs = getSharedPreferences("ax_tasks", MODE_PRIVATE);
         load();
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(0xff0d1117);
-        root.setPadding(dp(14), dp(36), dp(14), dp(16));
+        root.setBackgroundColor(ui.bg);
+        ui.applySafeInsets(root, 14, 12, 12);
 
-        TextView title = new TextView(this);
-        title.setText("Axiom Tasks");
-        title.setTextColor(0xffe6edf3);
-        title.setTextSize(24f);
-        title.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        root.addView(title);
+        root.addView(ui.header("K", "Axiom Tasks",
+                nativeReady ? "ARM64 v" + nativeVersion() + " • Priorities & Progress" : "Priorities & Progress", nativeReady));
 
+        LinearLayout progCard = ui.card(14);
         statsTxt = new TextView(this);
-        statsTxt.setTextColor(ACCENT);
-        statsTxt.setTextSize(11.5f);
-        statsTxt.setTypeface(Typeface.MONOSPACE);
-        statsTxt.setPadding(0, dp(2), 0, dp(4));
-        root.addView(statsTxt);
-
+        statsTxt.setTextColor(ui.text); statsTxt.setTextSize(13.5f); statsTxt.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        progCard.addView(statsTxt);
         bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         bar.setMax(100);
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(8));
-        blp.bottomMargin = dp(10);
-        bar.setLayoutParams(blp);
-        root.addView(bar);
+        progCard.addView(bar, ui.matchWrap(8, 0));
+        root.addView(progCard, ui.matchWrap(0, 10));
 
-        // Add row
-        LinearLayout addRow = new LinearLayout(this);
-        addRow.setOrientation(LinearLayout.HORIZONTAL);
-        input = new EditText(this);
-        input.setHint("Add a task...");
-        input.setSingleLine(true);
-        input.setTextColor(Color.WHITE);
-        input.setHintTextColor(0xff8b949e);
-        input.setBackground(box(0xff161b22, 0xff30363d, 10));
-        input.setPadding(dp(10), dp(8), dp(10), dp(8));
+        LinearLayout addRow = new LinearLayout(this); addRow.setOrientation(LinearLayout.HORIZONTAL);
+        input = new EditText(this); input.setHint("Add a new task..."); input.setSingleLine(true);
+        input.setTextColor(ui.text); input.setHintTextColor(ui.textDim);
+        input.setBackground(ui.round(ui.surface, ui.border, 12));
+        input.setPadding(ui.dp(12), ui.dp(9), ui.dp(12), ui.dp(9));
         input.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        final Button[] pBtnRef = new Button[1];
-        Button pBtn = new Button(this);
-        pBtnRef[0] = pBtn;
-        pBtn.setText("P2"); pBtn.setAllCaps(false); pBtn.setTextColor(ACCENT);
-        pBtn.setBackground(box(0xff21262d, 0xff30363d, 8));
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(48), LinearLayout.LayoutParams.WRAP_CONTENT);
-        plp.leftMargin = dp(4); pBtn.setLayoutParams(plp);
-        pBtn.setOnClickListener(v -> { prioSel = (prioSel % 3) + 1; pBtnRef[0].setText("P" + prioSel); });
-
-        Button addBtn = new Button(this);
-        addBtn.setText("+"); addBtn.setTextSize(18f); addBtn.setTextColor(0xff0d1117);
-        addBtn.setBackground(box(ACCENT, 0, 8));
-        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(dp(48), LinearLayout.LayoutParams.WRAP_CONTENT);
-        alp.leftMargin = dp(4); addBtn.setLayoutParams(alp);
+        final Button[] pRef = new Button[1];
+        Button pBtn = ui.secondaryBtn("P2", ui.warn); pRef[0] = pBtn;
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ui.dp(50), ui.dp(42));
+        plp.leftMargin = ui.dp(6); pBtn.setLayoutParams(plp);
+        pBtn.setOnClickListener(v -> { prioSel = (prioSel % 3) + 1; pRef[0].setText("P" + prioSel); });
+        Button addBtn = ui.primaryBtn("+");
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(ui.dp(48), ui.dp(42));
+        alp.leftMargin = ui.dp(6); addBtn.setLayoutParams(alp);
         addBtn.setOnClickListener(v -> {
-            String t = input.getText().toString().trim();
-            if (t.isEmpty()) return;
+            String t = input.getText().toString().trim(); if (t.isEmpty()) return;
             try {
-                JSONObject o = new JSONObject();
-                o.put("title", t); o.put("done", false); o.put("prio", prioSel);
+                JSONObject o = new JSONObject(); o.put("title", t); o.put("done", false);
+                o.put("prio", prioSel); o.put("overdue", false);
                 tasks.put(o); save(); input.setText(""); render();
             } catch (Exception ignored) {}
         });
         addRow.addView(input); addRow.addView(pBtn); addRow.addView(addBtn);
-        root.addView(addRow);
+        root.addView(addRow, ui.matchWrap(0, 8));
 
-        // Filter row
-        LinearLayout fRow = new LinearLayout(this);
-        fRow.setOrientation(LinearLayout.HORIZONTAL);
-        fRow.setPadding(0, dp(8), 0, dp(8));
-        String[] fl = {"All", "Active", "Done"};
-        for (int i = 0; i < fl.length; i++) {
-            final int fi = i;
-            Button b = new Button(this);
-            b.setText(fl[i]); b.setAllCaps(false); b.setTextColor(0xffe6edf3); b.setTextSize(12f);
-            b.setBackground(box(0xff161b22, 0xff30363d, 8));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(36), 1f);
-            lp.setMargins(dp(2), 0, dp(2), 0); b.setLayoutParams(lp);
-            b.setOnClickListener(v -> { filter = fi; render(); });
-            fRow.addView(b);
-        }
-        Button clr = new Button(this);
-        clr.setText("Clear Done"); clr.setAllCaps(false); clr.setTextColor(0xfff85149); clr.setTextSize(11.5f);
-        clr.setBackground(box(0xff161b22, 0xff30363d, 8));
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(36), 1.1f);
-        clp.setMargins(dp(2), 0, dp(2), 0); clr.setLayoutParams(clp);
-        clr.setOnClickListener(v -> {
-            JSONArray next = new JSONArray();
-            for (int i = 0; i < tasks.length(); i++) {
-                try { if (!tasks.getJSONObject(i).optBoolean("done")) next.put(tasks.getJSONObject(i)); }
-                catch (Exception ignored) {}
-            }
-            tasks = next; save(); render();
-        });
-        fRow.addView(clr);
-        root.addView(fRow);
+        fRow = new LinearLayout(this); fRow.setOrientation(LinearLayout.HORIZONTAL);
+        root.addView(fRow, ui.matchWrap(0, 8));
 
         ScrollView scroll = new ScrollView(this);
         scroll.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        listBox = new LinearLayout(this);
-        listBox.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(listBox);
-        root.addView(scroll);
+        listBox = new LinearLayout(this); listBox.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(listBox); root.addView(scroll);
 
         setContentView(root);
         render();
     }
 
+    private void renderFilters() {
+        fRow.removeAllViews();
+        String[] fl = {"All", "Active", "Done"};
+        for (int i = 0; i < fl.length; i++) {
+            final int fi = i;
+            Button b = ui.chipBtn(fl[i], filter == i);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = ui.dp(6); b.setLayoutParams(lp);
+            b.setOnClickListener(v -> { filter = fi; render(); });
+            fRow.addView(b);
+        }
+        Button clr = ui.secondaryBtn("Clear Done", ui.danger);
+        clr.setPadding(ui.dp(10), ui.dp(2), ui.dp(10), ui.dp(2));
+        clr.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, ui.dp(34)));
+        clr.setOnClickListener(v -> {
+            JSONArray next = new JSONArray();
+            for (int i = 0; i < tasks.length(); i++) {
+                try { if (!tasks.getJSONObject(i).optBoolean("done")) next.put(tasks.getJSONObject(i)); } catch (Exception ignored) {}
+            }
+            tasks = next; save(); render();
+        });
+        fRow.addView(clr);
+    }
+
     private void render() {
+        renderFilters();
         int total = tasks.length(), done = 0;
         listBox.removeAllViews();
         for (int i = 0; i < total; i++) {
             final int idx = i;
-            JSONObject o;
-            try { o = tasks.getJSONObject(i); } catch (Exception e) { continue; }
-            boolean isDone = o.optBoolean("done");
+            JSONObject o; try { o = tasks.getJSONObject(i); } catch (Exception e) { continue; }
+            boolean isDone = o.optBoolean("done"), ovd = o.optBoolean("overdue", false);
             int prio = o.optInt("prio", 2);
             if (isDone) done++;
             if (filter == 1 && isDone) continue;
             if (filter == 2 && !isDone) continue;
+            long wt = nativeReady ? nativeWeight(prio, ovd ? 1 : 0) : (prio * 10L + (ovd ? 25 : 0));
 
-            long wt = nativeReady ? nativeWeight(prio, 0) : (prio * 10L);
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setBackground(box(0xff161b22, 0xff30363d, 10));
-            row.setPadding(dp(8), dp(8), dp(8), dp(8));
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            rlp.bottomMargin = dp(6); row.setLayoutParams(rlp);
-
-            CheckBox cb = new CheckBox(this);
-            cb.setChecked(isDone);
+            LinearLayout row = ui.card(10);
+            LinearLayout inner = new LinearLayout(this);
+            inner.setOrientation(LinearLayout.HORIZONTAL); inner.setGravity(Gravity.CENTER_VERTICAL);
+            CheckBox cb = new CheckBox(this); cb.setChecked(isDone);
             cb.setOnCheckedChangeListener((b, ch) -> {
                 try { o.put("done", ch); tasks.put(idx, o); save(); render(); } catch (Exception ignored) {}
             });
-
             TextView tv = new TextView(this);
-            tv.setText(o.optString("title") + "  [P" + prio + " w" + wt + "]");
-            tv.setTextColor(isDone ? 0xff8b949e : 0xffe6edf3);
-            tv.setTextSize(14.5f);
+            tv.setText(o.optString("title"));
+            tv.setTextColor(isDone ? ui.textDim : ui.text); tv.setTextSize(14.5f);
             if (isDone) tv.setPaintFlags(tv.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
             tv.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-            Button del = new Button(this);
-            del.setText("×"); del.setTextColor(0xfff85149);
-            del.setBackground(box(0xff2d1b1b, 0xfff85149, 6));
-            del.setLayoutParams(new LinearLayout.LayoutParams(dp(38), dp(36)));
+            TextView badge = ui.pill("P" + prio + " • " + wt, ovd ? ui.danger : (prio == 3 ? ui.warn : ui.accent));
+            badge.setOnClickListener(v -> {
+                try { o.put("overdue", !ovd); tasks.put(idx, o); save(); render(); } catch (Exception ignored) {}
+            });
+            Button del = ui.secondaryBtn("×", ui.danger);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ui.dp(34), ui.dp(34));
+            dlp.leftMargin = ui.dp(6); del.setPadding(0, 0, 0, 0); del.setLayoutParams(dlp);
             del.setOnClickListener(v -> {
                 JSONArray next = new JSONArray();
                 for (int j = 0; j < tasks.length(); j++) if (j != idx) try { next.put(tasks.get(j)); } catch (Exception ignored) {}
                 tasks = next; save(); render();
             });
-            row.addView(cb); row.addView(tv); row.addView(del);
-            listBox.addView(row);
+            inner.addView(cb); inner.addView(tv); inner.addView(badge); inner.addView(del);
+            row.addView(inner);
+            listBox.addView(row, ui.matchWrap(0, 8));
         }
         int pct = (int) (nativeReady ? nativePct(done, total) : (total == 0 ? 0 : (done * 100) / total));
         bar.setProgress(pct);
-        statsTxt.setText((nativeReady ? "ARM64 LIVE (v" + nativeVersion() + ")" : "JAVA")
-                + " • " + done + "/" + total + " completed (" + pct + "%)");
+        statsTxt.setText(done + " / " + total + " completed  (" + pct + "%)");
     }
 }

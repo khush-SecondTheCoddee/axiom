@@ -4,9 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
-import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputType;
@@ -19,6 +17,7 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import dev.axiom.ui.AxiomUi;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -48,18 +47,12 @@ public final class MainActivity extends Activity {
     private native long nativeEq(long a, long b);
 
     private static final int ACCENT = 0xfffbbf24;
+    private static final String GEN_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*-_";
+    private AxiomUi ui;
     private boolean unlocked = false;
     private String masterPass = "";
     private JSONArray items = new JSONArray();
     private LinearLayout root;
-
-    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
-    private GradientDrawable box(int fill, int stroke, int rad) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(fill); d.setCornerRadius(dp(rad));
-        if (stroke != 0) d.setStroke(2, stroke);
-        return d;
-    }
 
     private File vaultFile() { return new File(getFilesDir(), "vault.enc"); }
 
@@ -71,8 +64,7 @@ public final class MainActivity extends Activity {
 
     private void saveEncrypted() throws Exception {
         byte[] salt = new byte[16], iv = new byte[12];
-        SecureRandom sr = new SecureRandom();
-        sr.nextBytes(salt); sr.nextBytes(iv);
+        SecureRandom sr = new SecureRandom(); sr.nextBytes(salt); sr.nextBytes(iv);
         Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
         c.init(Cipher.ENCRYPT_MODE, deriveKey(masterPass, salt), new GCMParameterSpec(128, iv));
         byte[] ct = c.doFinal(items.toString().getBytes(StandardCharsets.UTF_8));
@@ -100,8 +92,7 @@ public final class MainActivity extends Activity {
             byte[] ct = Base64.decode(env.getString("ct"), Base64.NO_WRAP);
             Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
             c.init(Cipher.DECRYPT_MODE, deriveKey(pass, salt), new GCMParameterSpec(128, iv));
-            String json = new String(c.doFinal(ct), StandardCharsets.UTF_8);
-            items = new JSONArray(json);
+            items = new JSONArray(new String(c.doFinal(ct), StandardCharsets.UTF_8));
             masterPass = pass; unlocked = true;
             return true;
         } catch (Exception e) { return false; }
@@ -121,13 +112,21 @@ public final class MainActivity extends Activity {
         return nativeReady ? nativeStrength(p.length(), cls) : Math.min(100, p.length() * 4 + cls * 10);
     }
 
+    private String genPass(int len) {
+        SecureRandom sr = new SecureRandom();
+        StringBuilder sb = new StringBuilder(len);
+        for (int i = 0; i < len; i++) sb.append(GEN_CHARS.charAt(sr.nextInt(GEN_CHARS.length())));
+        return sb.toString();
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        ui = new AxiomUi(this, ACCENT);
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(0xff0d1117);
-        root.setPadding(dp(16), dp(36), dp(16), dp(18));
+        root.setBackgroundColor(ui.bg);
+        ui.applySafeInsets(root, 16, 12, 16);
         setContentView(root);
         renderLockScreen();
     }
@@ -135,41 +134,29 @@ public final class MainActivity extends Activity {
     private void renderLockScreen() {
         root.removeAllViews();
         boolean exists = vaultFile().exists();
+        root.addView(ui.header("L", "Axiom Vault",
+                nativeReady ? "ARM64 v" + nativeVersion() + " • AES-256-GCM" : "AES-256-GCM", nativeReady));
 
-        TextView title = new TextView(this);
-        title.setText("Axiom Vault");
-        title.setTextColor(0xffe6edf3); title.setTextSize(28f);
-        title.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        root.addView(title);
-
-        TextView sub = new TextView(this);
-        sub.setText((nativeReady ? "ARM64 LIVE (v" + nativeVersion() + ")" : "JAVA") + " • AES-256-GCM + PBKDF2-SHA256");
-        sub.setTextColor(0xff3fb950); sub.setTextSize(11.5f); sub.setTypeface(Typeface.MONOSPACE);
-        sub.setPadding(0, dp(2), 0, dp(18));
-        root.addView(sub);
-
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(box(0xff161b22, 0xff30363d, 14));
-        card.setPadding(dp(16), dp(16), dp(16), dp(16));
-
+        LinearLayout card = ui.card(18);
         TextView msg = new TextView(this);
-        msg.setText(exists ? "Enter master passphrase to decrypt vault:" : "Create a master passphrase for your new encrypted vault:");
-        msg.setTextColor(0xffc9d1d9); msg.setTextSize(14f);
+        msg.setText(exists ? "Enter master passphrase to unlock your encrypted vault."
+                : "Create a master passphrase for your new AES-256-GCM vault.");
+        msg.setTextColor(ui.textDim); msg.setTextSize(14f);
         card.addView(msg);
 
         EditText passIn = new EditText(this);
         passIn.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        passIn.setHint("Master passphrase"); passIn.setTextColor(Color.WHITE); passIn.setHintTextColor(0xff8b949e);
-        card.addView(passIn);
+        passIn.setHint("Master passphrase"); passIn.setTextColor(ui.text); passIn.setHintTextColor(ui.textDim);
+        passIn.setBackground(ui.round(ui.surface2, ui.border, 10));
+        passIn.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
+        card.addView(passIn, ui.matchWrap(12, 10));
 
         ProgressBar strBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        strBar.setMax(100);
-        card.addView(strBar);
+        strBar.setMax(100); card.addView(strBar);
 
         TextView strTxt = new TextView(this);
-        strTxt.setTextColor(0xff8b949e); strTxt.setTextSize(11.5f); strTxt.setTypeface(Typeface.MONOSPACE);
-        strTxt.setText("Strength: 0 / 100");
+        strTxt.setTextColor(ui.textDim); strTxt.setTextSize(11.5f); strTxt.setTypeface(Typeface.MONOSPACE);
+        strTxt.setText("Axiom Strength: 0 / 100"); strTxt.setPadding(0, ui.dp(4), 0, ui.dp(8));
         card.addView(strTxt);
 
         passIn.addTextChangedListener(new TextWatcher() {
@@ -178,121 +165,148 @@ public final class MainActivity extends Activity {
                 int sc = (int) scorePassword(s.toString());
                 strBar.setProgress(sc);
                 strTxt.setText("Axiom Strength: " + sc + " / 100");
+                strTxt.setTextColor(sc >= 70 ? ui.ok : (sc >= 40 ? ui.warn : ui.danger));
             }
             public void afterTextChanged(Editable e) {}
         });
 
         TextView errTxt = new TextView(this);
-        errTxt.setTextColor(0xfff85149); errTxt.setTextSize(12.5f);
-        errTxt.setPadding(0, dp(6), 0, dp(6));
+        errTxt.setTextColor(ui.danger); errTxt.setTextSize(12.5f);
         card.addView(errTxt);
 
-        Button go = new Button(this);
-        go.setText(exists ? "Unlock Vault" : "Create Encrypted Vault");
-        go.setAllCaps(false); go.setTextColor(0xff0d1117);
-        go.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        go.setBackground(box(ACCENT, 0, 10));
+        Button go = ui.primaryBtn(exists ? "Unlock Vault" : "Create Encrypted Vault");
         go.setOnClickListener(v -> {
             String p = passIn.getText().toString();
             if (p.length() < 4) { errTxt.setText("Use at least 4 characters."); return; }
             if (tryUnlock(p)) renderVault();
             else errTxt.setText("Wrong passphrase or corrupted vault.");
         });
-        card.addView(go);
-        root.addView(card);
+        card.addView(go, ui.matchWrap(8, 0));
+        root.addView(card, ui.matchWrap(8, 0));
     }
 
     private void renderVault() {
         root.removeAllViews();
-        LinearLayout hdr = new LinearLayout(this);
-        hdr.setOrientation(LinearLayout.HORIZONTAL); hdr.setGravity(Gravity.CENTER_VERTICAL);
-        TextView t = new TextView(this); t.setText("Unlocked Vault"); t.setTextColor(0xffe6edf3);
-        t.setTextSize(22f); t.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        t.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        Button lock = new Button(this); lock.setText("Lock"); lock.setAllCaps(false);
-        lock.setTextColor(0xfff85149); lock.setBackground(box(0xff2d1b1b, 0xfff85149, 8));
-        lock.setOnClickListener(v -> { unlocked = false; masterPass = ""; items = new JSONArray(); renderLockScreen(); });
-        Button add = new Button(this); add.setText("+ Secret"); add.setAllCaps(false);
-        add.setTextColor(0xff0d1117); add.setBackground(box(ACCENT, 0, 8));
-        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        alp.rightMargin = dp(6); add.setLayoutParams(alp);
-        add.setOnClickListener(v -> showAddSecret());
-        hdr.addView(t); hdr.addView(add); hdr.addView(lock);
-        root.addView(hdr);
+        root.addView(ui.header("L", "Axiom Vault",
+                items.length() + " encrypted • integrity=" + (nativeReady ? nativeEq(1, 1) : 1), true));
 
-        TextView sub = new TextView(this);
-        long ok = nativeReady ? nativeEq(1, 1) : 1;
-        sub.setText(items.length() + " AES-256-GCM entries • integrity=" + ok);
-        sub.setTextColor(0xff3fb950); sub.setTextSize(11.5f); sub.setTypeface(Typeface.MONOSPACE);
-        sub.setPadding(0, dp(2), 0, dp(10));
-        root.addView(sub);
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        Button add = ui.primaryBtn("+ Secret");
+        add.setLayoutParams(new LinearLayout.LayoutParams(0, ui.dp(42), 1f));
+        add.setOnClickListener(v -> showAddSecret());
+        Button gen = ui.secondaryBtn("Gen Pass", ui.accent);
+        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(0, ui.dp(42), 1f);
+        glp.leftMargin = ui.dp(6); gen.setLayoutParams(glp);
+        gen.setOnClickListener(v -> showGenerator());
+        Button lock = ui.secondaryBtn("Lock", ui.danger);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, ui.dp(42));
+        llp.leftMargin = ui.dp(6); lock.setLayoutParams(llp);
+        lock.setOnClickListener(v -> { unlocked = false; masterPass = ""; items = new JSONArray(); renderLockScreen(); });
+        actions.addView(add); actions.addView(gen); actions.addView(lock);
+        root.addView(actions, ui.matchWrap(0, 10));
+
+        EditText search = new EditText(this);
+        search.setHint("Search secrets..."); search.setSingleLine(true);
+        search.setTextColor(ui.text); search.setHintTextColor(ui.textDim);
+        search.setBackground(ui.round(ui.surface, ui.border, 12));
+        search.setPadding(ui.dp(12), ui.dp(9), ui.dp(12), ui.dp(9));
+        root.addView(search, ui.matchWrap(0, 10));
 
         ScrollView scroll = new ScrollView(this);
         scroll.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         LinearLayout list = new LinearLayout(this); list.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(list); root.addView(scroll);
 
-        for (int i = 0; i < items.length(); i++) {
-            final int idx = i;
-            JSONObject o;
-            try { o = items.getJSONObject(i); } catch (Exception e) { continue; }
-            String label = o.optString("label"), val = o.optString("value");
-            final boolean[] shown = {false};
+        Runnable fill = () -> {
+            String q = search.getText().toString().trim().toLowerCase();
+            list.removeAllViews();
+            for (int i = 0; i < items.length(); i++) {
+                final int idx = i;
+                JSONObject o;
+                try { o = items.getJSONObject(i); } catch (Exception e) { continue; }
+                String label = o.optString("label"), val = o.optString("value");
+                if (!q.isEmpty() && !label.toLowerCase().contains(q)) continue;
+                final boolean[] shown = {false};
 
-            LinearLayout card = new LinearLayout(this);
-            card.setOrientation(LinearLayout.VERTICAL);
-            card.setBackground(box(0xff161b22, 0xff30363d, 10));
-            card.setPadding(dp(12), dp(10), dp(12), dp(10));
-            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            clp.bottomMargin = dp(8); card.setLayoutParams(clp);
+                LinearLayout card = ui.card(14);
+                LinearLayout top = new LinearLayout(this);
+                top.setOrientation(LinearLayout.HORIZONTAL); top.setGravity(Gravity.CENTER_VERTICAL);
+                TextView ltv = new TextView(this);
+                ltv.setText(label); ltv.setTextColor(ui.text); ltv.setTextSize(15.5f);
+                ltv.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+                ltv.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                top.addView(ltv);
+                top.addView(ui.pill("S:" + scorePassword(val), ui.accent));
 
-            TextView ltv = new TextView(this);
-            ltv.setText(label); ltv.setTextColor(ACCENT); ltv.setTextSize(15f); ltv.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-            TextView vtv = new TextView(this);
-            vtv.setText("••••••••••••"); vtv.setTextColor(0xffe6edf3); vtv.setTextSize(14f); vtv.setTypeface(Typeface.MONOSPACE);
-            vtv.setPadding(0, dp(4), 0, dp(8));
+                TextView vtv = new TextView(this);
+                vtv.setText("••••••••••••"); vtv.setTextColor(ui.textDim);
+                vtv.setTextSize(14f); vtv.setTypeface(Typeface.MONOSPACE);
+                vtv.setPadding(0, ui.dp(6), 0, ui.dp(8));
 
-            LinearLayout btns = new LinearLayout(this); btns.setOrientation(LinearLayout.HORIZONTAL);
-            final Button[] revRef = new Button[1];
-            Button rev = miniBtn("Reveal");
-            revRef[0] = rev;
-            rev.setOnClickListener(v -> {
-                shown[0] = !shown[0]; vtv.setText(shown[0] ? val : "••••••••••••"); revRef[0].setText(shown[0] ? "Hide" : "Reveal");
-            });
-            Button cp = miniBtn("Copy"); cp.setOnClickListener(v -> {
-                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                if (cm != null) cm.setPrimaryClip(ClipData.newPlainText(label, val));
-            });
-            Button del = miniBtn("Delete"); del.setTextColor(0xfff85149); del.setOnClickListener(v -> {
-                JSONArray next = new JSONArray();
-                for (int j = 0; j < items.length(); j++) if (j != idx) try { next.put(items.get(j)); } catch (Exception ignored) {}
-                items = next;
-                try { saveEncrypted(); } catch (Exception ignored) {}
-                renderVault();
-            });
-            btns.addView(rev); btns.addView(cp); btns.addView(del);
-            card.addView(ltv); card.addView(vtv); card.addView(btns);
-            list.addView(card);
-        }
+                LinearLayout btns = new LinearLayout(this); btns.setOrientation(LinearLayout.HORIZONTAL);
+                final Button[] revRef = new Button[1];
+                Button rev = ui.secondaryBtn("Reveal", ui.text); revRef[0] = rev;
+                rev.setLayoutParams(new LinearLayout.LayoutParams(0, ui.dp(36), 1f));
+                rev.setOnClickListener(v -> {
+                    shown[0] = !shown[0]; vtv.setText(shown[0] ? val : "••••••••••••");
+                    vtv.setTextColor(shown[0] ? ui.text : ui.textDim);
+                    revRef[0].setText(shown[0] ? "Hide" : "Reveal");
+                });
+                Button cp = ui.secondaryBtn("Copy", ui.ok);
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ui.dp(36), 1f);
+                clp.leftMargin = ui.dp(6); cp.setLayoutParams(clp);
+                cp.setOnClickListener(v -> {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (cm != null) { cm.setPrimaryClip(ClipData.newPlainText(label, val)); ui.toast("Copied " + label); }
+                });
+                Button del = ui.secondaryBtn("Delete", ui.danger);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(0, ui.dp(36), 1f);
+                dlp.leftMargin = ui.dp(6); del.setLayoutParams(dlp);
+                del.setOnClickListener(v -> {
+                    JSONArray next = new JSONArray();
+                    for (int j = 0; j < items.length(); j++) if (j != idx) try { next.put(items.get(j)); } catch (Exception ignored) {}
+                    items = next; try { saveEncrypted(); } catch (Exception ignored) {} renderVault();
+                });
+                btns.addView(rev); btns.addView(cp); btns.addView(del);
+                card.addView(top); card.addView(vtv); card.addView(btns);
+                list.addView(card, ui.matchWrap(0, 8));
+            }
+        };
+        search.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int st, int c, int a) {}
+            public void onTextChanged(CharSequence s, int st, int b, int c) { fill.run(); }
+            public void afterTextChanged(Editable e) {}
+        });
+        fill.run();
     }
 
-    private Button miniBtn(String t) {
-        Button b = new Button(this);
-        b.setText(t); b.setAllCaps(false); b.setTextSize(12f); b.setTextColor(0xffe6edf3);
-        b.setBackground(box(0xff21262d, 0xff30363d, 7));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(34), 1f);
-        lp.setMargins(dp(2), 0, dp(2), 0); b.setLayoutParams(lp);
-        return b;
+    private void showGenerator() {
+        String pw = genPass(20);
+        new AlertDialog.Builder(this,
+                ui.dark ? android.R.style.Theme_Material_Dialog_Alert : android.R.style.Theme_Material_Light_Dialog_Alert)
+                .setTitle("Generated Password (Score " + scorePassword(pw) + "/100)")
+                .setMessage(pw)
+                .setPositiveButton("Copy", (d, w) -> {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (cm != null) { cm.setPrimaryClip(ClipData.newPlainText("pw", pw)); ui.toast("Password copied"); }
+                })
+                .setNeutralButton("Regenerate", (d, w) -> showGenerator())
+                .setNegativeButton("Close", null).show();
     }
 
     private void showAddSecret() {
         LinearLayout form = new LinearLayout(this);
-        form.setOrientation(LinearLayout.VERTICAL); form.setPadding(dp(16), dp(12), dp(16), dp(4));
-        EditText l = new EditText(this); l.setHint("Label (e.g. GitHub Token)"); l.setTextColor(Color.WHITE); l.setHintTextColor(0xff8b949e);
-        EditText v = new EditText(this); v.setHint("Secret value"); v.setTextColor(Color.WHITE); v.setHintTextColor(0xff8b949e);
-        form.addView(l); form.addView(v);
-        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+        form.setOrientation(LinearLayout.VERTICAL); form.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(4));
+        EditText l = new EditText(this); l.setHint("Label (e.g. GitHub Token)");
+        l.setTextColor(ui.text); l.setHintTextColor(ui.textDim);
+        EditText v = new EditText(this); v.setHint("Secret value");
+        v.setTextColor(ui.text); v.setHintTextColor(ui.textDim);
+        Button fillGen = ui.secondaryBtn("Fill Random 20-char", ui.accent);
+        fillGen.setOnClickListener(x -> v.setText(genPass(20)));
+        form.addView(l); form.addView(v); form.addView(fillGen, ui.matchWrap(8, 0));
+        new AlertDialog.Builder(this,
+                ui.dark ? android.R.style.Theme_Material_Dialog_Alert : android.R.style.Theme_Material_Light_Dialog_Alert)
                 .setTitle("Add Encrypted Secret").setView(form)
                 .setPositiveButton("Encrypt & Save", (d, w) -> {
                     String ls = l.getText().toString().trim(), vs = v.getText().toString();

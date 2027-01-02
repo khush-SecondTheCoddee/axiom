@@ -1,0 +1,66 @@
+mod ax_store;
+
+/// Axiom Android Suite: App Store & Package Updater
+/// Target: ARM64 ET_DYN libax_store_a64.so
+const APP_VERSION: i64 = 3;
+const FEATURE_ID: i64 = 211;
+
+/// Returns library ABI version.
+pub fn ax_store_version() -> i64 eff [pure] {
+  return APP_VERSION;
+}
+
+/// Returns unique feature plugin identifier.
+pub fn ax_store_feature_id() -> i64 eff [pure] {
+  return FEATURE_ID;
+}
+
+/// Primary action dispatcher returning deterministic status code.
+pub fn ax_store_dispatch(op: i64, arg: i64) -> i64 eff [pure] {
+  if op == 1 { return arg + 1; }
+  if op == 2 { return arg * 2; }
+  return arg;
+}
+
+/// DPI-scaled layout metric helper (clamp(width / 360, 1, 3)).
+pub fn ax_store_scale(width: i64) -> i64 eff [pure] {
+  let s = width / 360;
+  if s < 1 { return 1; }
+  if s > 3 { return 3; }
+  return s;
+}
+
+/// Returns package action code: 0=Install, 1=Open, 2=Update.
+pub fn ax_str_action(installed: i64, local_ver: i64, remote_ver: i64) -> i64 eff [pure] {
+  if installed == 0 { return 0; }
+  if remote_ver > local_ver { return 2; }
+  return 1;
+}
+
+/// Computes download progress percentage clamped to [0, 100].
+pub fn ax_str_pct(done_bytes: i64, total_bytes: i64) -> i64 eff [pure] {
+  if total_bytes <= 0 { return 0; }
+  if done_bytes <= 0 { return 0; }
+  let p = (done_bytes * 100) / total_bytes;
+  if p > 100 { return 100; }
+  return p;
+}
+
+/// Returns total suite size in KB from byte sum.
+pub fn ax_str_kb(bytes: i64) -> i64 eff [pure] {
+  if bytes <= 0 { return 0; }
+  return (bytes + 1023) / 1024;
+}
+
+/// Returns 1 if app category matches filter (0 = All).
+pub fn ax_str_cat_match(filter_id: i64, app_cat: i64) -> i64 eff [pure] {
+  if filter_id == 0 { return 1; }
+  if filter_id == app_cat { return 1; }
+  return 0;
+}
+
+/// Lightweight deterministic catalog integrity check tag.
+pub fn ax_str_tag(count: i64, total_kb: i64) -> i64 eff [pure] {
+  let raw = (count * 97) + (total_kb * 13) + 7;
+  return raw % 999983;
+}

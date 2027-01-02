@@ -1,0 +1,12 @@
+mod app_store;
+
+/// Feature plugin for ax_store: Axiom App Store & Updater.
+const FEATURE_APP_STORE_ID: i64 = 211;
+
+pub fn app_store_enabled() -> i64 eff [pure] {
+  return 1;
+}
+
+pub fn app_store_id() -> i64 eff [pure] {
+  return FEATURE_APP_STORE_ID;
+}

@@ -392,7 +392,7 @@ else
   fail "Folder double-tap regression failed: $DT_OK"
 fi
 
-# 13. 15-app Android ARM64 ET_DYN suite (apps/)
+# 13. 16-app Android ARM64 ET_DYN suite (apps/, including Axiom Store)
 SUITE_OK=$(python3 - << 'PY'
 import json, re, subprocess
 from pathlib import Path
@@ -400,7 +400,7 @@ apps_dir = Path("apps")
 suite = [
     "ax_calendar", "ax_calls_mgr", "ax_call_client", "ax_browser",
     "ax_notes", "ax_calc", "ax_clock", "ax_tasks", "ax_contacts",
-    "ax_messages", "ax_recorder", "ax_gallery", "ax_term", "ax_vault", "ax_qr",
+    "ax_messages", "ax_recorder", "ax_gallery", "ax_term", "ax_vault", "ax_qr", "ax_store",
 ]
 for app in suite:
     lib_ax = apps_dir / app / "lib.ax"
@@ -421,7 +421,7 @@ print("OK")
 PY
 )
 if [ "$SUITE_OK" = "OK" ]; then
-  ok "Android ARM64 ET_DYN suite (15/15 apps: strict 0e/0w, CODEINFO.md, W^X 0x10000, wide .dynsym)"
+  ok "Android ARM64 ET_DYN suite (16/16 apps incl. ax_store: strict 0e/0w, CODEINFO.md, W^X 0x10000, wide .dynsym)"
 else
   fail "Android ARM64 ET_DYN suite failed: $SUITE_OK"
 fi

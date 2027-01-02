@@ -335,7 +335,7 @@ jobs:
           Write-Host "Native Windows PE32+ execution succeeded (exit 0)!"
 
   android-apks:
-    name: Android APKs (16 Signed arm64-v8a APKs)
+    name: Android APKs (17 Signed arm64-v8a APKs + Store)
     needs: linux-x64
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -352,69 +352,67 @@ jobs:
       - name: Build Axiom compiler
         run: make clean && make
 
-      - name: Build all 15 suite APKs (zero-libc ARM64 ET_DYN + JNI trampoline)
-        run: |
-          chmod +x android/build_suite_apks.sh android/build_axfm_apk.sh
-          ./android/build_suite_apks.sh
-
       - name: Build Axiom FM APK (NDK AndroidBitmap zero-copy JNI + libaxfm.so)
         run: |
-          echo "ANDROID_HOME=${ANDROID_HOME:-}"
-          echo "ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-}"
-          echo "ANDROID_NDK_LATEST_HOME=${ANDROID_NDK_LATEST_HOME:-}"
+          chmod +x android/build_suite_apks.sh android/build_axfm_apk.sh
           ./android/build_axfm_apk.sh
 
-      - name: Verify all 16 signed APKs and generate SHA256SUMS.txt
+      - name: Build all 16 suite APKs incl. Axiom Store (AxiomUi + zero-libc JNI)
+        run: ./android/build_suite_apks.sh
+
+      - name: Verify all 17 signed APKs and generate SHA256SUMS.txt
         run: |
-          ls -lh android/dist/*.apk
+          ls -lh android/dist/*.apk android/dist/store_catalog.json
           COUNT=$(ls -1 android/dist/*.apk | wc -l)
-          test "$COUNT" -eq 16
+          test "$COUNT" -eq 17
           (cd android/dist && sha256sum *.apk > SHA256SUMS.txt)
           cat android/dist/SHA256SUMS.txt
 
-      - name: Upload all 16 signed Android APKs
+      - name: Upload all 17 signed Android APKs + store_catalog.json
         uses: actions/upload-artifact@v4
         with:
           name: axiom-android-apks
           path: |
             android/dist/*.apk
+            android/dist/store_catalog.json
             android/dist/SHA256SUMS.txt
 
   android-jni-arm64-native:
-    name: Native ARM64 APK JNI Trampoline Test
+    name: Native ARM64 APK JNI Trampoline Test (16/16)
     needs: android-apks
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
 
     steps:
-      - name: Download all 16 signed APKs
+      - name: Download all 17 signed APKs
         uses: actions/download-artifact@v4
         with:
           name: axiom-android-apks
           path: apks/
 
-      - name: Extract and execute JNI bridges inside all 15 suite APKs natively on ARM64
+      - name: Extract and execute JNI bridges inside all 16 suite APKs natively on ARM64
         run: |
           python3 - << 'PY'
           import ctypes, os, tempfile, zipfile
           apps = [
-              ("ax_calendar",    "calendar",   100, [("nativeIsLeap", [2024], 1), ("nativeDaysInMonth", [2024, 2], 29), ("nativeDow", [2027, 1, 2], 6)]),
-              ("ax_calls_mgr",   "callsmgr",   101, [("nativePriority", [3, 0], 3), ("nativeBilledMins", [61], 2)]),
-              ("ax_call_client", "callclient", 102, [("nativeKbps", [48000, 16, 2], 1536), ("nativeFrameBytes", [16000, 16, 1], 640)]),
-              ("ax_browser",     "browser",    103, [("nativeDefaultPort", [2], 443), ("nativeIsTls", [2], 1), ("nativeHistStep", [0, -1, 5], 0)]),
-              ("ax_notes",       "notes",      200, [("nativeReadMins", [450], 3), ("nativeDigest", [10, 2, 1], 1566)]),
-              ("ax_calc",        "calc",       201, [("nativeAdd", [19, 23], 42), ("nativeSub", [50, 8], 42), ("nativeMul", [6, 7], 42), ("nativeDiv", [84, 2], 42), ("nativeDiv", [84, 0], 0), ("nativeMod", [47, 5], 2), ("nativeSq", [9], 81), ("nativeCube", [4], 64), ("nativeAbs", [-42], 42)]),
-              ("ax_clock",       "clock",      202, [("nativeWrapHour", [22, 5], 3), ("nativeWrapHour", [2, -5], 21), ("nativeMsSec", [45200], 45), ("nativeSecMin", [3725], 2)]),
-              ("ax_tasks",       "tasks",      203, [("nativePct", [3, 4], 75), ("nativeWeight", [3, 1], 55)]),
-              ("ax_contacts",    "contacts",   204, [("nativeValidLen", [10], 1), ("nativeBucket", [65], 0)]),
-              ("ax_messages",    "messages",   205, [("nativeSegments", [161, 0], 2), ("nativeRemaining", [100, 0], 60)]),
-              ("ax_recorder",    "recorder",   206, [("nativeBps", [16000, 16, 1], 32000), ("nativeDurSec", [160000, 32000], 5)]),
-              ("ax_gallery",     "gallery",    207, [("nativeFitW", [1000, 2000, 300], 150), ("nativeFitH", [2000, 1000, 300], 150), ("nativeGridCols", [1080], 3)]),
-              ("ax_term",        "term",       208, [("nativeWrapLines", [161, 80], 3), ("nativeHistIdx", [0, -1, 5], 0)]),
-              ("ax_vault",       "vault",      209, [("nativeStrength", [16, 4], 100), ("nativeEq", [99, 99], 1)]),
-              ("ax_qr",          "qr",         210, [("nativeVerForLen", [40], 3), ("nativeModules", [3], 29), ("nativeCapBytes", [6], 134)]),
+              ("ax_calendar",    "calendar",   100, 2, [("nativeIsLeap", [2024], 1), ("nativeDaysInMonth", [2024, 2], 29), ("nativeDow", [2027, 1, 2], 6)]),
+              ("ax_calls_mgr",   "callsmgr",   101, 2, [("nativePriority", [3, 0], 3), ("nativeBilledMins", [61], 2)]),
+              ("ax_call_client", "callclient", 102, 2, [("nativeKbps", [48000, 16, 2], 1536), ("nativeFrameBytes", [16000, 16, 1], 640)]),
+              ("ax_browser",     "browser",    103, 2, [("nativeDefaultPort", [2], 443), ("nativeIsTls", [2], 1), ("nativeHistStep", [0, -1, 5], 0)]),
+              ("ax_notes",       "notes",      200, 2, [("nativeReadMins", [450], 3), ("nativeDigest", [10, 2, 1], 1566)]),
+              ("ax_calc",        "calc",       201, 2, [("nativeAdd", [19, 23], 42), ("nativeSub", [50, 8], 42), ("nativeMul", [6, 7], 42), ("nativeDiv", [84, 2], 42), ("nativeDiv", [84, 0], 0), ("nativeMod", [47, 5], 2), ("nativeSq", [9], 81), ("nativeCube", [4], 64), ("nativeAbs", [-42], 42)]),
+              ("ax_clock",       "clock",      202, 2, [("nativeWrapHour", [22, 5], 3), ("nativeWrapHour", [2, -5], 21), ("nativeMsSec", [45200], 45), ("nativeSecMin", [3725], 2)]),
+              ("ax_tasks",       "tasks",      203, 2, [("nativePct", [3, 4], 75), ("nativeWeight", [3, 1], 55)]),
+              ("ax_contacts",    "contacts",   204, 2, [("nativeValidLen", [10], 1), ("nativeBucket", [65], 0)]),
+              ("ax_messages",    "messages",   205, 2, [("nativeSegments", [161, 0], 2), ("nativeRemaining", [100, 0], 60)]),
+              ("ax_recorder",    "recorder",   206, 2, [("nativeBps", [16000, 16, 1], 32000), ("nativeDurSec", [160000, 32000], 5)]),
+              ("ax_gallery",     "gallery",    207, 2, [("nativeFitW", [1000, 2000, 300], 150), ("nativeFitH", [2000, 1000, 300], 150), ("nativeGridCols", [1080], 3)]),
+              ("ax_term",        "term",       208, 2, [("nativeWrapLines", [161, 80], 3), ("nativeHistIdx", [0, -1, 5], 0)]),
+              ("ax_vault",       "vault",      209, 2, [("nativeStrength", [16, 4], 100), ("nativeEq", [99, 99], 1)]),
+              ("ax_qr",          "qr",         210, 2, [("nativeVerForLen", [40], 3), ("nativeModules", [3], 29), ("nativeCapBytes", [6], 134)]),
+              ("ax_store",       "store",      211, 3, [("nativeAction", [0, 0, 3], 0), ("nativeAction", [1, 3, 3], 1), ("nativeAction", [1, 2, 3], 2), ("nativePct", [150, 300], 50), ("nativeKb", [2049], 3), ("nativeCatMatch", [0, 4], 1), ("nativeTag", [17, 4800], 64056)]),
           ]
-          for lib, pkg_suf, fid, checks in apps:
+          for lib, pkg_suf, fid, exp_ver, checks in apps:
               apk = f"apks/{lib}.apk"
               assert os.path.isfile(apk), f"missing {apk}"
               with tempfile.TemporaryDirectory() as td:
@@ -434,7 +432,7 @@ jobs:
                   fd.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64]; fd.restype = ctypes.c_int64
                   fs = getattr(jni, pfx + "nativeScale")
                   fs.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64]; fs.restype = ctypes.c_int64
-                  assert fv(None, None) == 2 and ff(None, None) == fid
+                  assert fv(None, None) == exp_ver and ff(None, None) == fid
                   assert fd(None, None, 1, 41) == 42 and fs(None, None, 1080) == 3
                   for jfn, args, want in checks:
                       fn = getattr(jni, pfx + jfn)
@@ -443,5 +441,5 @@ jobs:
                       got = fn(None, None, *args)
                       assert got == want, f"{lib}.{jfn}{args} got {got}, want {want}"
                   print(f"[PASS] {lib}.apk JNI -> {len(checks)+4} native ARM64 checks OK (fid={fid})")
-          print("All 15/15 real APK JNI domain bridges executed natively on ARM64 silicon (zero QEMU)!")
+          print("All 16/16 real APK JNI domain bridges (incl. Axiom Store) executed natively on ARM64 silicon!")
           PY

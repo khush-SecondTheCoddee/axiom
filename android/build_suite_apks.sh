@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds all 15 REAL, WORKING, signed, zipaligned ARM64 (arm64-v8a) APKs
-# for the Axiom Android Suite from android/suite_apps/<app>/MainActivity.java.
+# Builds all 16 suite APKs (15 apps + Axiom App Store) with:
+#   - Shared modern OLED Dark / Clean Light design kit (dev.axiom.ui.AxiomUi)
+#   - Upgraded squircle gradient launcher icons
+#   - Zero-libc Axiom ARM64 ET_DYN engine + pure zero-libc AArch64 JNI trampoline
+#   - Auto-generated assets/catalog.json inside ax_store.apk with exact SHA-256 & sizes
 #
-# Each APK bundles:
-#   - lib/arm64-v8a/lib<app>_a64.so  (zero-libc Axiom ET_DYN domain engine, 0x10000 aligned)
-#   - lib/arm64-v8a/lib<app>_jni.so  (pure zero-libc AArch64 AAPCS64 JNI trampoline, 0x10000 aligned)
-#
-# Output: android/dist/<app>.apk
+# Output: android/dist/<app>.apk + android/dist/store_catalog.json
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SDK="${ANDROID_HOME:-/opt/android-sdk}"
@@ -46,7 +45,7 @@ LD_LLD="$WORK_DIR/ld.lld"
 ln -sf "$LLD" "$LD_LLD"
 
 python3 - "$ROOT" "$OUT_DIR" "$WORK_DIR" "$AAPT2" "$D8" "$ZIPALIGN" "$APKSIGNER" "$LD_LLD" "$CLANG" "$PLATFORM_JAR" "$KEYSTORE" << 'PY'
-import os, re, shutil, struct, subprocess, sys, zlib
+import hashlib, json, math, os, shutil, struct, subprocess, sys, zlib
 from pathlib import Path
 
 (root_s, out_s, work_s, aapt2, d8, zipalign, apksigner,
@@ -54,10 +53,14 @@ from pathlib import Path
 ROOT = Path(root_s)
 OUT = Path(out_s)
 WORK = Path(work_s)
+UI_JAVA = ROOT / "android" / "suite_apps" / "common" / "AxiomUi.java"
 
-# (lib, pkg_suf, title, accent, glyph, perms_xml, app_attrs, jni_map: [(javaName, axName, nArgs)])
+# catId: 1=Core, 2=Productivity, 3=Media, 4=System, 5=Security
+# (lib, pkg_suf, title, catId, desc, perm_label, accent, glyph, perms_xml, app_attrs, extra_java, jni_map)
 APPS = [
-    ("ax_calendar", "calendar", "Axiom Calendar", (0x58, 0xa6, 0xff), "C", "", "", [
+    ("ax_calendar", "calendar", "Axiom Calendar", 2,
+     "Month grid, events, leap-year math & month export.", "None",
+     (0x58, 0xa6, 0xff), "C", "", "", [], [
         ("nativeVersion", "ax_calendar_version", 0),
         ("nativeFeatureId", "ax_calendar_feature_id", 0),
         ("nativeDispatch", "ax_calendar_dispatch", 2),
@@ -66,8 +69,10 @@ APPS = [
         ("nativeDaysInMonth", "ax_cal_days_in_month", 2),
         ("nativeDow", "ax_cal_dow", 3),
     ]),
-    ("ax_calls_mgr", "callsmgr", "Axiom Calls", (0x3f, 0xb9, 0x50), "M",
-     '<uses-permission android:name="android.permission.READ_CALL_LOG" />', "", [
+    ("ax_calls_mgr", "callsmgr", "Axiom Calls", 1,
+     "Call log viewer, missed/in/out filters & billed mins.", "READ_CALL_LOG (optional)",
+     (0x3f, 0xb9, 0x50), "C",
+     '<uses-permission android:name="android.permission.READ_CALL_LOG" />', "", [], [
         ("nativeVersion", "ax_calls_mgr_version", 0),
         ("nativeFeatureId", "ax_calls_mgr_feature_id", 0),
         ("nativeDispatch", "ax_calls_mgr_dispatch", 2),
@@ -75,8 +80,10 @@ APPS = [
         ("nativePriority", "ax_cm_priority", 2),
         ("nativeBilledMins", "ax_cm_billed_mins", 1),
     ]),
-    ("ax_call_client", "callclient", "Axiom VoIP", (0x2e, 0xa0, 0x43), "V",
-     '<uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.INTERNET" />', "", [
+    ("ax_call_client", "callclient", "Axiom VoIP", 1,
+     "DTMF dialer keypad, mic VU monitor & PCM telemetry.", "RECORD_AUDIO, INTERNET",
+     (0x2e, 0xa0, 0x43), "V",
+     '<uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.INTERNET" />', "", [], [
         ("nativeVersion", "ax_call_client_version", 0),
         ("nativeFeatureId", "ax_call_client_feature_id", 0),
         ("nativeDispatch", "ax_call_client_dispatch", 2),
@@ -84,9 +91,11 @@ APPS = [
         ("nativeKbps", "ax_voip_kbps", 3),
         ("nativeFrameBytes", "ax_voip_frame_bytes", 3),
     ]),
-    ("ax_browser", "browser", "Axiom Browser", (0x38, 0xbd, 0xf8), "B",
+    ("ax_browser", "browser", "Axiom Browser", 1,
+     "Multi-tab WebView browser, TLS badge, Desktop UA & bookmarks.", "INTERNET",
+     (0x38, 0xbd, 0xf8), "B",
      '<uses-permission android:name="android.permission.INTERNET" />',
-     'android:usesCleartextTraffic="true"', [
+     'android:usesCleartextTraffic="true"', [], [
         ("nativeVersion", "ax_browser_version", 0),
         ("nativeFeatureId", "ax_browser_feature_id", 0),
         ("nativeDispatch", "ax_browser_dispatch", 2),
@@ -95,7 +104,9 @@ APPS = [
         ("nativeIsTls", "ax_br_is_tls", 1),
         ("nativeHistStep", "ax_br_hist_step", 3),
     ]),
-    ("ax_notes", "notes", "Axiom Notes", (0xf5, 0x9e, 0x0b), "N", "", "", [
+    ("ax_notes", "notes", "Axiom Notes", 2,
+     "Offline notes with pinning, color tags, search & share.", "None",
+     (0xf5, 0x9e, 0x0b), "N", "", "", [], [
         ("nativeVersion", "ax_notes_version", 0),
         ("nativeFeatureId", "ax_notes_feature_id", 0),
         ("nativeDispatch", "ax_notes_dispatch", 2),
@@ -103,7 +114,9 @@ APPS = [
         ("nativeReadMins", "ax_notes_read_mins", 1),
         ("nativeDigest", "ax_notes_digest", 3),
     ]),
-    ("ax_calc", "calc", "Axiom Calc", (0xa7, 0x8b, 0xfa), "=", "", "", [
+    ("ax_calc", "calc", "Axiom Calc", 2,
+     "Scientific & ARM64 i64 calculator with memory & history.", "None",
+     (0xa7, 0x8b, 0xfa), "=", "", "", [], [
         ("nativeVersion", "ax_calc_version", 0),
         ("nativeFeatureId", "ax_calc_feature_id", 0),
         ("nativeDispatch", "ax_calc_dispatch", 2),
@@ -117,7 +130,9 @@ APPS = [
         ("nativeCube", "ax_calc_cube", 1),
         ("nativeAbs", "ax_calc_abs", 1),
     ]),
-    ("ax_clock", "clock", "Axiom Clock", (0x60, 0xa5, 0xfa), "T", "", "", [
+    ("ax_clock", "clock", "Axiom Clock", 2,
+     "World clock, 10ms stopwatch, countdown timer & alarms.", "None",
+     (0x60, 0xa5, 0xfa), "T", "", "", [], [
         ("nativeVersion", "ax_clock_version", 0),
         ("nativeFeatureId", "ax_clock_feature_id", 0),
         ("nativeDispatch", "ax_clock_dispatch", 2),
@@ -126,7 +141,9 @@ APPS = [
         ("nativeMsSec", "ax_clk_ms_sec", 1),
         ("nativeSecMin", "ax_clk_sec_min", 1),
     ]),
-    ("ax_tasks", "tasks", "Axiom Tasks", (0x34, 0xd3, 0x99), "K", "", "", [
+    ("ax_tasks", "tasks", "Axiom Tasks", 2,
+     "Todos with P1–P3 priorities, overdue weights & progress.", "None",
+     (0x34, 0xd3, 0x99), "K", "", "", [], [
         ("nativeVersion", "ax_tasks_version", 0),
         ("nativeFeatureId", "ax_tasks_feature_id", 0),
         ("nativeDispatch", "ax_tasks_dispatch", 2),
@@ -134,8 +151,10 @@ APPS = [
         ("nativePct", "ax_tsk_pct", 2),
         ("nativeWeight", "ax_tsk_weight", 2),
     ]),
-    ("ax_contacts", "contacts", "Axiom Contacts", (0xf4, 0x72, 0xb6), "P",
-     '<uses-permission android:name="android.permission.READ_CONTACTS" />', "", [
+    ("ax_contacts", "contacts", "Axiom Contacts", 2,
+     "Contacts CRUD, A–Z buckets, Call/SMS & .vcf export.", "READ_CONTACTS (optional)",
+     (0xf4, 0x72, 0xb6), "P",
+     '<uses-permission android:name="android.permission.READ_CONTACTS" />', "", [], [
         ("nativeVersion", "ax_contacts_version", 0),
         ("nativeFeatureId", "ax_contacts_feature_id", 0),
         ("nativeDispatch", "ax_contacts_dispatch", 2),
@@ -143,7 +162,9 @@ APPS = [
         ("nativeValidLen", "ax_cnt_valid_len", 1),
         ("nativeBucket", "ax_cnt_bucket", 1),
     ]),
-    ("ax_messages", "messages", "Axiom Messages", (0x22, 0xd3, 0xee), "S", "", "", [
+    ("ax_messages", "messages", "Axiom Messages", 1,
+     "SMS composer, quick replies & GSM-7/UCS-2 segment counter.", "None",
+     (0x22, 0xd3, 0xee), "M", "", "", [], [
         ("nativeVersion", "ax_messages_version", 0),
         ("nativeFeatureId", "ax_messages_feature_id", 0),
         ("nativeDispatch", "ax_messages_dispatch", 2),
@@ -151,8 +172,10 @@ APPS = [
         ("nativeSegments", "ax_msg_segments", 2),
         ("nativeRemaining", "ax_msg_remaining", 2),
     ]),
-    ("ax_recorder", "recorder", "Axiom Recorder", (0xf8, 0x71, 0x71), "R",
-     '<uses-permission android:name="android.permission.RECORD_AUDIO" />', "", [
+    ("ax_recorder", "recorder", "Axiom Recorder", 3,
+     "AAC voice recorder (64k/96k/128k), VU meter & playback.", "RECORD_AUDIO",
+     (0xf8, 0x71, 0x71), "R",
+     '<uses-permission android:name="android.permission.RECORD_AUDIO" />', "", [], [
         ("nativeVersion", "ax_recorder_version", 0),
         ("nativeFeatureId", "ax_recorder_feature_id", 0),
         ("nativeDispatch", "ax_recorder_dispatch", 2),
@@ -160,8 +183,10 @@ APPS = [
         ("nativeBps", "ax_rec_bps", 3),
         ("nativeDurSec", "ax_rec_dur_sec", 2),
     ]),
-    ("ax_gallery", "gallery", "Axiom Gallery", (0xc0, 0x84, 0xfc), "G",
-     '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />', "", [
+    ("ax_gallery", "gallery", "Axiom Gallery", 3,
+     "MediaStore grid, Photo Picker, column/sort toggles & share.", "READ_MEDIA_IMAGES (optional)",
+     (0xc0, 0x84, 0xfc), "G",
+     '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />', "", [], [
         ("nativeVersion", "ax_gallery_version", 0),
         ("nativeFeatureId", "ax_gallery_feature_id", 0),
         ("nativeDispatch", "ax_gallery_dispatch", 2),
@@ -170,7 +195,9 @@ APPS = [
         ("nativeFitH", "ax_gal_fit_h", 3),
         ("nativeGridCols", "ax_gal_grid_cols", 1),
     ]),
-    ("ax_term", "term", "Axiom Term", (0x4a, 0xde, 0x80), ">", "", "", [
+    ("ax_term", "term", "Axiom Term", 4,
+     "Dual-shell /system/bin/sh terminal, zoom, copy & quick chips.", "None",
+     (0x4a, 0xde, 0x80), ">", "", "", [], [
         ("nativeVersion", "ax_term_version", 0),
         ("nativeFeatureId", "ax_term_feature_id", 0),
         ("nativeDispatch", "ax_term_dispatch", 2),
@@ -178,7 +205,9 @@ APPS = [
         ("nativeWrapLines", "ax_trm_wrap_lines", 2),
         ("nativeHistIdx", "ax_trm_hist_idx", 3),
     ]),
-    ("ax_vault", "vault", "Axiom Vault", (0xfb, 0xbf, 0x24), "L", "", "", [
+    ("ax_vault", "vault", "Axiom Vault", 5,
+     "AES-256-GCM encrypted secret vault & password generator.", "None",
+     (0xfb, 0xbf, 0x24), "L", "", "", [], [
         ("nativeVersion", "ax_vault_version", 0),
         ("nativeFeatureId", "ax_vault_feature_id", 0),
         ("nativeDispatch", "ax_vault_dispatch", 2),
@@ -186,7 +215,9 @@ APPS = [
         ("nativeStrength", "ax_vlt_strength", 2),
         ("nativeEq", "ax_vlt_eq", 2),
     ]),
-    ("ax_qr", "qr", "Axiom QR", (0x94, 0xa3, 0xb8), "Q", "", "", [
+    ("ax_qr", "qr", "Axiom QR", 4,
+     "GF(256) Reed-Solomon QR generator (URL/Wi-Fi/SMS) & invert.", "None",
+     (0x94, 0xa3, 0xb8), "Q", "", "", [], [
         ("nativeVersion", "ax_qr_version", 0),
         ("nativeFeatureId", "ax_qr_feature_id", 0),
         ("nativeDispatch", "ax_qr_dispatch", 2),
@@ -194,6 +225,23 @@ APPS = [
         ("nativeVerForLen", "ax_qr_ver_for_len", 1),
         ("nativeModules", "ax_qr_modules", 1),
         ("nativeCapBytes", "ax_qr_cap_bytes", 1),
+    ]),
+    # Build ax_store LAST so catalog.json includes exact hashes/sizes of all other APKs!
+    ("ax_store", "store", "Axiom Store", 4,
+     "Official Axiom App Store, SHA-256 downloader & updater.", "INTERNET, REQUEST_INSTALL_PACKAGES",
+     (0x3b, 0x82, 0xf6), "S",
+     '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />',
+     'android:usesCleartextTraffic="true"',
+     ["ApkProvider.java"], [
+        ("nativeVersion", "ax_store_version", 0),
+        ("nativeFeatureId", "ax_store_feature_id", 0),
+        ("nativeDispatch", "ax_store_dispatch", 2),
+        ("nativeScale", "ax_store_scale", 1),
+        ("nativeAction", "ax_str_action", 3),
+        ("nativePct", "ax_str_pct", 2),
+        ("nativeKb", "ax_str_kb", 1),
+        ("nativeCatMatch", "ax_str_cat_match", 2),
+        ("nativeTag", "ax_str_tag", 2),
     ]),
 ]
 
@@ -215,22 +263,42 @@ FONT = {
     "Q": ["01110","10001","10001","10001","10101","10010","01101"],
 }
 
-def write_icon_png(path: Path, accent, glyph: str, size: int = 144):
-    bg, card = (0x0d, 0x11, 0x17), (0x16, 0x1b, 0x22)
+def write_icon_png(path: Path, accent, glyph: str, size: int = 192):
+    # Modern squircle gradient icon with subtle glowing accent border
     pat = FONT[glyph]
-    scale = 12
+    scale = 14
     gw, gh = 5 * scale, 7 * scale
     ox, oy = (size - gw) // 2, (size - gh) // 2
+    half = size / 2.0
+    rad = size * 0.44
     rows = []
     for y in range(size):
         row = bytearray([0])
         for x in range(size):
-            in_box = 10 <= x < size - 10 and 10 <= y < size - 10
-            border = in_box and (x < 16 or x >= size - 16 or y < 16 or y >= size - 16)
-            px = accent if border else (card if in_box else bg)
+            # Superellipse (squircle) distance
+            nx = abs(x + 0.5 - half) / rad
+            ny = abs(y + 0.5 - half) / rad
+            d = (nx ** 4 + ny ** 4) ** 0.25
+            if d > 1.0:
+                row.extend((0, 0, 0, 0))
+                continue
+            t = (x + y) / (2.0 * size)
+            r = int(0x09 + (0x16 - 0x09) * t)
+            g = int(0x0d + (0x1e - 0x0d) * t)
+            b = int(0x16 + (0x32 - 0x16) * t)
+            # Soft accent glow near top-left
+            glow = max(0.0, 1.0 - math.hypot(x - size * 0.25, y - size * 0.22) / (size * 0.72)) * 0.25
+            r = min(255, int(r + accent[0] * glow))
+            g = min(255, int(g + accent[1] * glow))
+            b = min(255, int(b + accent[2] * glow))
+            if d > 0.90:
+                r = min(255, int(r * 0.35 + accent[0] * 0.65))
+                g = min(255, int(g * 0.35 + accent[1] * 0.65))
+                b = min(255, int(b * 0.35 + accent[2] * 0.65))
             if ox <= x < ox + gw and oy <= y < oy + gh and pat[(y - oy) // scale][(x - ox) // scale] == "1":
-                px = accent
-            row.extend(px); row.append(0xff)
+                r, g, b = accent
+            a = 255 if d < 0.97 else int(max(0, min(255, (1.0 - d) / 0.03 * 255)))
+            row.extend((r, g, b, a))
         rows.append(bytes(row))
     def chunk(t, d):
         c = t + d
@@ -244,8 +312,32 @@ def run(cmd, cwd=None):
         raise RuntimeError(f"FAILED ({r.returncode}): {' '.join(map(str, cmd))}\nSTDOUT:\n{r.stdout}\nSTDERR:\n{r.stderr}")
     return r.stdout
 
-for idx, (lib, pkg_suf, title, accent, glyph, perms_xml, app_attrs, jni_map) in enumerate(APPS, start=1):
+def sha256_file(p: Path) -> str:
+    h = hashlib.sha256()
+    with p.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+catalog = [{
+    "id": "axfm",
+    "package": "dev.axiom.fm",
+    "name": "Axiom FM",
+    "catId": 1,
+    "desc": "Zero-copy 60/90/120 Hz live-FS file manager with hex dump & dark/light theme.",
+    "versionCode": 1,
+    "versionName": "8.0.0",
+    "bytes": (OUT / "axfm.apk").stat().st_size if (OUT / "axfm.apk").is_file() else 115389,
+    "sha256": sha256_file(OUT / "axfm.apk") if (OUT / "axfm.apk").is_file() else "",
+    "apk": "axfm.apk",
+    "glyph": "F",
+    "perms": "MANAGE_EXTERNAL_STORAGE (optional)",
+    "accent": "#58a6ff",
+}]
+
+for idx, (lib, pkg_suf, title, cat_id, desc, perm_label, accent, glyph, perms_xml, app_attrs, extra_java, jni_map) in enumerate(APPS, start=1):
     pkg = f"dev.axiom.{pkg_suf}"
+    hex_acc = f"#{accent[0]:02x}{accent[1]:02x}{accent[2]:02x}"
     so_src = ROOT / "apps" / "dist" / f"lib{lib}_a64.so"
     java_src = ROOT / "android" / "suite_apps" / lib / "MainActivity.java"
     assert so_src.is_file(), f"Missing {so_src}"
@@ -256,11 +348,30 @@ for idx, (lib, pkg_suf, title, accent, glyph, perms_xml, app_attrs, jni_map) in 
     val_dir = res_dir / "values"
     ico_dir = res_dir / "mipmap-xxhdpi"
     src_dir = app_dir / "src" / "dev" / "axiom" / pkg_suf
+    ui_dir  = app_dir / "src" / "dev" / "axiom" / "ui"
     cls_dir = app_dir / "classes"
     dex_dir = app_dir / "dex"
     lib_dir = app_dir / "lib" / "arm64-v8a"
-    for d in (val_dir, ico_dir, src_dir, cls_dir, dex_dir, lib_dir):
+    assets_dir = app_dir / "assets"
+    for d in (val_dir, ico_dir, src_dir, ui_dir, cls_dir, dex_dir, lib_dir, assets_dir):
         d.mkdir(parents=True, exist_ok=True)
+
+    # For ax_store, write full catalog.json into assets/
+    provider_xml = ""
+    if lib == "ax_store":
+        # Add self placeholder before dumping
+        self_entry = {
+            "id": lib, "package": pkg, "name": title, "catId": cat_id, "desc": desc,
+            "versionCode": 3, "versionName": "8.2.0", "bytes": 307900, "sha256": "",
+            "apk": f"{lib}.apk", "glyph": glyph, "perms": perm_label, "accent": hex_acc,
+        }
+        (assets_dir / "catalog.json").write_text(json.dumps(catalog + [self_entry], indent=2))
+        provider_xml = """
+        <provider
+            android:name=".ApkProvider"
+            android:authorities="dev.axiom.store.apks"
+            android:exported="false"
+            android:grantUriPermissions="true" />"""
 
     write_icon_png(ico_dir / "ic_launcher.png", accent, glyph)
     (val_dir / "strings.xml").write_text(f'<resources>\n    <string name="app_name">{title}</string>\n</resources>\n')
@@ -270,8 +381,8 @@ for idx, (lib, pkg_suf, title, accent, glyph, perms_xml, app_attrs, jni_map) in 
     manifest.write_text(f"""<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="{pkg}"
-    android:versionCode="2"
-    android:versionName="8.1.0">
+    android:versionCode="3"
+    android:versionName="8.2.0">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />{extra_perm}
 
@@ -280,7 +391,7 @@ for idx, (lib, pkg_suf, title, accent, glyph, perms_xml, app_attrs, jni_map) in 
         android:extractNativeLibs="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
-        android:theme="@android:style/Theme.Material.NoActionBar"{extra_attr}>
+        android:theme="@android:style/Theme.Material.NoActionBar"{extra_attr}>{provider_xml}
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
@@ -295,7 +406,6 @@ for idx, (lib, pkg_suf, title, accent, glyph, perms_xml, app_attrs, jni_map) in 
 </manifest>
 """)
 
-    # Pure zero-libc AArch64 JNI trampoline: shift (x2,x3,x4,x5) -> (x0,x1,x2,x3) and tail-call Axiom fn
     asm_lines = [".text", ".align 2"]
     for jname, axname, nargs in jni_map:
         sym = f"Java_dev_axiom_{pkg_suf}_MainActivity_{jname}"
@@ -314,21 +424,25 @@ for idx, (lib, pkg_suf, title, accent, glyph, perms_xml, app_attrs, jni_map) in 
     run([clang, "-target", "aarch64-linux-android28", "-c", str(jni_s), "-o", str(jni_o)])
     run([ld_lld, "-shared", "-z", "max-page-size=65536", "-soname", f"lib{lib}_jni.so",
          "-o", str(jni_so), str(jni_o), str(lib_dst)])
-    ph = run(["readelf", "-lW", str(jni_so)])
-    assert "RWE" not in ph, f"RWE in {jni_so}"
-    dyn = run(["readelf", "-dW", str(jni_so)])
-    assert f"lib{lib}_a64.so" in dyn, f"Missing DT_NEEDED in {jni_so}"
+    assert "RWE" not in run(["readelf", "-lW", str(jni_so)])
+    assert f"lib{lib}_a64.so" in run(["readelf", "-dW", str(jni_so)])
 
-    # Copy real Java app source
+    shutil.copy2(UI_JAVA, ui_dir / "AxiomUi.java")
     shutil.copy2(java_src, src_dir / "MainActivity.java")
+    for ej in extra_java:
+        shutil.copy2(ROOT / "android" / "suite_apps" / lib / ej, src_dir / ej)
 
     res_zip = app_dir / "res.zip"
     unsigned_apk = app_dir / "unsigned.apk"
     aligned_apk = app_dir / "aligned.apk"
     final_apk = OUT / f"{lib}.apk"
     run([aapt2, "compile", "--dir", str(res_dir), "-o", str(res_zip)])
-    run([aapt2, "link", "-I", android_jar, "--manifest", str(manifest),
-         "--java", str(app_dir / "src"), "-o", str(unsigned_apk), str(res_zip)])
+    link_cmd = [aapt2, "link", "-I", android_jar, "--manifest", str(manifest),
+                "--java", str(app_dir / "src"), "-o", str(unsigned_apk)]
+    if lib == "ax_store":
+        link_cmd += ["-A", str(assets_dir)]
+    link_cmd.append(str(res_zip))
+    run(link_cmd)
 
     java_files = [str(p) for p in (app_dir / "src").rglob("*.java")]
     run(["javac", "--release", "11", "-classpath", android_jar, "-d", str(cls_dir)] + java_files)
@@ -346,7 +460,16 @@ for idx, (lib, pkg_suf, title, accent, glyph, perms_xml, app_attrs, jni_map) in 
     run([apksigner, "verify", "--verbose", str(final_apk)])
     badging = run([aapt2, "dump", "badging", str(final_apk)])
     assert f"name='{pkg}'" in badging and "arm64-v8a" in badging
-    print(f"[{idx:02d}/15] PASS {final_apk.name:19s} | {len(jni_map):2d} JNI | {final_apk.stat().st_size:7,d} B | {pkg}")
 
-print(f"\nALL {len(APPS)}/15 REAL WORKING SUITE APKs BUILT, ALIGNED, SIGNED & VERIFIED!")
+    sz = final_apk.stat().st_size
+    sha = sha256_file(final_apk)
+    catalog.append({
+        "id": lib, "package": pkg, "name": title, "catId": cat_id, "desc": desc,
+        "versionCode": 3, "versionName": "8.2.0", "bytes": sz, "sha256": sha,
+        "apk": f"{lib}.apk", "glyph": glyph, "perms": perm_label, "accent": hex_acc,
+    })
+    print(f"[{idx:02d}/16] PASS {final_apk.name:19s} | {len(jni_map):2d} JNI | {sz:7,d} B | {pkg}")
+
+(OUT / "store_catalog.json").write_text(json.dumps(catalog, indent=2) + "\n")
+print(f"\nALL 16/16 SUITE APKs (+ Axiom Store catalog.json) BUILT, ALIGNED, SIGNED & VERIFIED!")
 PY

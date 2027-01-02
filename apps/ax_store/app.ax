@@ -1,0 +1,6 @@
+mod ax_store_app;
+use ax_common;
+use app_store;
+fn main() -> i64 eff [pure] {
+  return ax_common_scale(1080) + app_store_enabled();
+}
