@@ -1,78 +1,62 @@
-# Compatible Devices & Platforms — Axiom v2.0.0 (Stable 1.0)
+# Compatible Devices & Platforms — Axiom v8.2.0
 
-Axiom compiles directly to **static Linux ELF64 machine code** (`x86_64` and `arm64`/`aarch64`) with **zero libc** and **zero external runtime dependencies**.
+Axiom compiles directly to **zero-libc standalone machine code** across Linux `x86_64`, Linux `arm64`/`aarch64`, **Android `arm64-v8a` (API 26+, 17 signed APKs)**, macOS Mach-O 64, Windows PE32+, and WASI WebAssembly `.wasm`.
 
-- **x86-64 Fast Path (8-lane AVX2 256-bit SIMD)** on modern x86-64 CPUs (`x86-64-v3`)
-- **x86-64 Universal Fallback (baseline `x86-64-v1` branchless `cmovge`)** via an **Intel-official runtime `CPUID` + `OSXSAVE` + `XGETBV` check** on older pre-2013 x86-64 CPUs or non-AVX2 virtual machines — **zero `SIGILL` crashes**
-- **x86-64 `O(1)` Linear Sum Folding** for pure linear `for` accumulation loops
-- **ARM64 (`aarch64`) Direct Target (`--target arm64`)** emitting standalone static Linux ARM64 ELF64 binaries (`EM_AARCH64 = 183`, `p_align = 0x10000`, `SYS_WRITE = 64`, `SYS_EXIT = 93`)
-- **WebAssembly WASI MVP Target (`--target wasm`)** emitting standalone `.wasm` modules (`\0asm` v1, `wasi_snapshot_preview1.fd_write`, `_start`) — `175 bytes` on `machine_demo.ax`!
-
-> The `./axiom` compiler itself (`133 KB` static binary) avoids SSE4.2 `popcnt` so the compiler runs on baseline `x86-64-v1` CPUs too.
+- **x86-64 Fast Path (8-lane AVX2 256-bit SIMD)** with Intel-official runtime `CPUID` + `OSXSAVE` + `XGETBV` check and automatic **baseline `x86-64-v1` fallback** (`cmovge`, zero `SIGILL`)
+- **Native ARM64 (`aarch64`)** (`--target arm64` `ET_EXEC`, `--target arm64 --shared` `ET_DYN` with `0x10000` page alignment, **and** standalone host-side compiler `asm_arm64/axiom_arm64.s`) — **verified natively on `ubuntu-24.04-arm` silicon (zero QEMU)**
+- **Android 8.0+ / API 26+ (`arm64-v8a`)** — all 17 signed APKs (`axfm.apk` + `ax_store.apk` + 15 apps) are **`0x10000` (64 KB) page-aligned**, ready for both 4 KB and Android 15/16 **16 KB page-size** kernels
+- **Windows native PE32+ (`--target pe`)** — `DllCharacteristics=0x8160` (NX/ASLR/High-Entropy), **executed natively on `windows-latest`**
+- **macOS Mach-O 64 (`--target macho`)** — `MH_MAGIC_64` + `LC_MAIN`, **verified natively with `otool` on `macos-latest`**
+- **WebAssembly WASI MVP (`--target wasm`)** — standalone `.wasm` (`\0asm` v1, `wasi_snapshot_preview1.fd_write`, `175 B` on `machine_demo.ax`)
 
 ---
 
-## 1. Tier 1 — Native Support (Verified & Ready)
+## 1. Platform Support Matrix
 
-| Device / Environment | CPU Architecture | Kernel / OS | Execution Path | Status |
+| Device / Environment | Architecture | OS / Kernel | Emission / Path | CI Status (`83cb445`) |
 | --- | --- | --- | --- | --- |
-| Modern Intel desktops, laptops & servers (Haswell 2013 through Arrow Lake / Xeon Scalable) | `x86_64` (AVX2) | Linux 64-bit (`>= 2.6.32`) | **8-lane AVX2 SIMD + `O(1)` linear sums** | Verified natively |
-| Modern AMD desktops, laptops & servers (Excavator 2015, Ryzen Zen 1–5, EPYC) | `x86_64` (AVX2) | Linux 64-bit (`>= 2.6.32`) | **8-lane AVX2 SIMD + `O(1)` linear sums** | Verified natively |
-| Older Intel CPUs (Pentium 4 Prescott, Core 2, Nehalem, Sandy Bridge, Ivy Bridge) | `x86_64` (v1/v2, no AVX2) | Linux 64-bit (`>= 2.6.32`) | **Auto fallback (`cmovge` scalar)** | Verified via forced `eax=0` patch |
-| Older AMD CPUs (Athlon 64, Opteron, Phenom, FX/Bulldozer/Piledriver) | `x86_64` (v1/v2, no AVX2) | Linux 64-bit (`>= 2.6.32`) | **Auto fallback (`cmovge` scalar)** | Verified via forced `eax=0` patch |
-| Cloud Linux VMs (AWS EC2 x86, GCP Compute x86, Azure x86, DigitalOcean, Hetzner, Linode) | `x86_64` | Linux 64-bit | Auto-detected at runtime | Supported |
-| Docker / Podman / Kubernetes / `scratch` containers on x86-64 hosts | `x86_64` | Linux kernel | Auto-detected at runtime | Supported *(runs in `FROM scratch` — zero libc!)* |
-| Minimal distros (Alpine/musl, Void, NixOS, Debian, Ubuntu, Fedora, Arch, RHEL) | `x86_64` | Linux 64-bit | Auto-detected at runtime | Supported *(static ELF64, ignores musl vs glibc)* |
-| ChromeOS Linux container (Crostini) on Intel/AMD Chromebooks | `x86_64` | Linux 64-bit | Auto-detected at runtime | Supported |
-| Windows 10/11 PCs (Intel/AMD) via **WSL2** | `x86_64` | Linux kernel (WSL2) | Auto-detected at runtime | Supported |
-| Steam Deck (AMD Aerith/Sephiroth APU, Desktop Mode) | `x86_64` (AVX2) | SteamOS (Linux 64-bit) | **8-lane AVX2 SIMD fast path** | Supported |
+| Modern Intel/AMD desktops, laptops & servers (AVX2) | `x86_64` | Linux 64-bit (`>= 2.6.32`) | Static ELF64 / `ET_DYN` `.so` (**AVX2 SIMD + `O(1)` sums**) | **Natively executed** (`linux-x64`) |
+| Older Intel/AMD CPUs (pre-2013, no AVX2) | `x86_64` (v1/v2) | Linux 64-bit (`>= 2.6.32`) | Auto runtime fallback (`cmovge` scalar) | Verified via forced fallback patch |
+| Cloud Linux VMs, Docker `FROM scratch`, Alpine/musl, Crostini, WSL2, Steam Deck | `x86_64` | Linux kernel | Static ELF64 (zero libc, ignores musl vs glibc) | Supported |
+| **Linux ARM64** (AWS Graviton, Raspberry Pi 4/5, Ampere Altra, Termux ARM64) | `aarch64` | Linux 64-bit | Static `ET_EXEC`, `ET_DYN` `.so` (`--shared`), & native `axiom-arm64` host compiler | **Natively executed, zero QEMU** (`linux-arm64-native`) |
+| **Android smartphones & tablets** (Android 8.0–16, incl. 16 KB page devices) | `arm64-v8a` | Android API 26–34+ | 17 signed APKs (`lib*_a64.so` `0x10000` aligned + JNI bridges) | **16/16 APK JNI bridges executed natively** (`android-jni-arm64-native`) |
+| **Windows 10/11 (x64)** | `x86_64` | Windows PE32+ | `--target pe` (`demo.exe`, NX/ASLR/High-Entropy) | **Natively executed** (`windows-native`) |
+| **macOS (Intel / Apple Silicon via Rosetta)** | `x86_64` | macOS Mach-O 64 | `--target macho` (`MH_MAGIC_64` + `LC_MAIN`) | **Header verified via `otool`** (`macos-native`) |
+| **WebAssembly / WASI runtimes** (Wasmtime, Wasmer, Wazero) | `wasm32` | WASI Preview 1 | `--target wasm` (`175 B` minimal, `const_time_eq`, v6 structs/enums) | **Structurally verified** (`linux-x64`) |
+| Apple Silicon Macs (native Linux VM: Docker/OrbStack/UTM) | `aarch64` | Linux ARM64 | `--target arm64` / `axiom-arm64` | Supported via ARM64 Linux ABI |
 
 ---
 
-## 2. Tier 2 — ARM64 Emitter (Structurally Verified) & Emulation
+## 2. Not Yet Supported
 
-| Device / Environment | How It Runs | Status / Notes |
+| Platform / Architecture | Reason | Status |
 | --- | --- | --- |
-| **Linux ARM64 (`aarch64`)** (AWS Graviton, Raspberry Pi 4/5, Ampere Altra, Termux/Linux ARM64) | `--target arm64` direct static ELF64 emitter (`EM_AARCH64 = 183`, `p_align = 0x10000`, `SYS_WRITE = 64`, `SYS_EXIT = 93`) | **Structurally verified** via `file` and `readelf -h -l` (304-byte `EXEC AArch64` ELF64). Not yet executed on real ARM64 hardware or `qemu-aarch64` on this x86-64 build host. Emits `const`, `let` (`escape_html`), and `print`. |
-| Apple Silicon Macs (M1 / M2 / M3 / M4) | Linux VM (Docker Desktop / OrbStack / Colima / UTM) | Run x86-64 binaries via Rosetta 2/QEMU or ARM64 binaries inside a Linux ARM64 VM |
-| Windows 10/11 ARM64 | WSL2 or QEMU user-mode | Emulated x86-64 or Linux ARM64 WSL2 target |
-
----
-
-## 3. Not Yet Supported (Planned Future Targets)
-
-| Platform / Architecture | Why Not Yet | Planned Target |
-| --- | --- | --- |
-| **macOS native (Mach-O x86-64 / ARM64)** | Uses Linux syscall ABI (`write`/`exit`/`openat`/`fchmod`) | Mach-O emitter + Darwin syscalls |
-| **Windows native (`.exe` PE/COFF)** | Uses ELF64 + Linux syscalls (use WSL2 today) | PE64 emitter + Win32 calls |
-| **RISC-V (`riscv64`)** | Emits x86-64 & ARM64 only | RISC-V RV64GC emitter |
+| **Android 32-bit (`armeabi-v7a`) / x86 emulators** | APKs ship `arm64-v8a` native libraries only | Not planned |
+| **RISC-V (`riscv64`)** | Emits `x86_64`, `arm64`, `wasm32` only | Planned post-`v8.2.0` |
 | **32-bit x86 (`i386` / `i686`)** | Uses 64-bit registers & ELF64 | Not planned |
-| **WebAssembly (WASM)** | Emits native ELF64 only | Optional WASM backend |
 | **Microcontrollers (AVR, Cortex-M, ESP32)** | Requires bare-metal target emitters | Not planned |
 
 ---
 
-## 4. Build-Time vs. Run-Time Requirements
+## 3. Build-Time vs. Run-Time Requirements
 
-| Action | Required Tools | Minimum Disk / RAM |
+| Action | Required Tools | Size / Footprint |
 | --- | --- | --- |
-| **Build `./axiom` once from source (`make`)** | Linux x86-64 + GNU `as` + GNU `ld` (`binutils`) | `< 1 MB` disk, `< 16 MB` RAM |
-| **Run `./axiom` (`check`, `doc`, `build`, `checks`, `explain`)** | **None** (zero libc, zero Rust, zero C, zero Python; verified with `PATH=/nonexistent`) | `116 KB` static binary, `< 4 MB` RAM |
-| **Run any compiled Axiom program** | **None** (standalone static ELF64 binary) | `~286–728 bytes` binary, 1× 4 KB memory page |
+| **Build `./axiom` from source (`make`)** | Linux `x86_64` + GNU `as` + GNU `ld` (`binutils`) | `< 1 MB` disk, `< 16 MB` RAM |
+| **Build native `axiom-arm64` (`asm_arm64/axiom_arm64.s`)** | Linux `aarch64` + GNU `as` + GNU `ld` | Static zero-libc ARM64 binary |
+| **Run `./axiom` (`check`, `doc`, `build`, `fmt`, `lsp`, `new-lib`, `add`)** | **None** (zero libc; verified with `PATH=/nonexistent`) | `320,360 B` static binary |
+| **Run compiled x86-64 / ARM64 programs** | **None** (standalone static ELF64) | `~304–1,293 B` CLI, `67,328 B` `ET_DYN` `.so` |
+| **Install Android APKs** | Any `arm64-v8a` Android 8.0+ (API 26+) device | `115 KB` (`axfm.apk`) – `337 KB` (`ax_store.apk`); `5.02 MB` total suite |
+| **Rebuild Android APKs (`android/build_*.sh`)** | Android SDK (`aapt2`, `d8`, `zipalign`, `apksigner`, `lld`), `clang`, `javac`, `python3`, `zip`; NDK only for `axfm.apk` | Produces 17 signed APKs + `store_catalog.json` |
 
 ---
 
-## 5. Quick Device Compatibility Check
+## 4. Quick Compatibility Check
 
-Run this one-liner on any Linux machine to verify compatibility and see which Axiom execution path your CPU will select automatically:
+Run on any Linux host to see the execution path Axiom selects automatically:
 
 ```bash
-uname -sm && (uname -m | grep -q aarch64 && echo "Axiom target: --target arm64 (static ARM64 ELF64)" || (grep -m1 -qw avx2 /proc/cpuinfo && echo "Axiom path: AVX2 8-lane SIMD (FAST)" || echo "Axiom path: x86-64-v1 cmovge fallback (COMPATIBLE)"))
+uname -sm && (uname -m | grep -q aarch64 && echo "Axiom target: --target arm64 (native ARM64 ELF64)" || (grep -m1 -qw avx2 /proc/cpuinfo && echo "Axiom path: AVX2 8-lane SIMD (FAST)" || echo "Axiom path: x86-64-v1 cmovge fallback (COMPATIBLE)"))
 ```
 
-## 6. Build Verification Details
-
-- Verified directly on: **Linux `x86_64` (Ubuntu 24.04, 4 vCPU, AVX2/AVX-512 capable)**.
-- Both `./axiom` and emitted x86-64 binaries pass `ldd` as `not a dynamic executable` (statically linked ELF64, zero shared libraries).
-- ARM64 (`--target arm64`) output verified via `file` and `readelf -h -l` (`ELF64`, `EXEC`, `Machine: AArch64`, `Entry point address: 0x400078`, `LOAD R E Align 0x10000`).
-- Running `./axiom build` with `PATH=/nonexistent` works with zero external tools.
+> Full APK catalog & install notes: [android/README.md](android/README.md) · CI verification: [CI Run #53244069053](https://github.com/khush-SecondTheCoddee/axiom/actions/runs/53244069053).

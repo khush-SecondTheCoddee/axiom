@@ -17,6 +17,13 @@ This creates:
 - `my_math/axiom.toml` — package manifest (`[package]`, `[dependencies]`, `[features]`)
 - `my_math/axiom.lock` — content-addressed FNV-1a 64-bit lockfile
 
+Validate strictly (errors **and** warnings block):
+
+```bash
+./axiom check my_math/lib.ax --strict --json
+./axiom doc my_math/lib.ax -o my_math/CODEINFO.md
+```
+
 Compile it to a zero-libc, strict W^X (`R E` / `RW`), `0x10000`-aligned `ET_DYN` shared library (`.so`) callable from **C, Python (`ctypes`), Android JNI, Node, or Rust**:
 
 ```bash
@@ -25,9 +32,12 @@ Compile it to a zero-libc, strict W^X (`R E` / `RW`), `0x10000`-aligned `ET_DYN`
 
 # Android / Linux ARM64 shared library
 ./axiom build my_math/lib.ax --target arm64 --shared -o libmy_math_a64.so
+
+# Inspect exported symbols (always pass -W so names > 21 chars aren't truncated)
+readelf -W --dyn-syms libmy_math_a64.so
 ```
 
-See [`examples/custom_lib.ax`](../examples/custom_lib.ax) for a full working example.
+> Current `asm/codegen_so.s` limits: up to **16 exported functions** per `.so`, non-overlapping `.dynsym` (`0x0200`), `.dynstr` (`0x0400`), and SysV `.hash` (`0x0C00`). See [`examples/custom_lib.ax`](../examples/custom_lib.ax) for a full working example.
 
 ---
 
@@ -88,3 +98,11 @@ gcc my_app.o my_bridge.c -lsqlite3 -o my_app
 ```
 
 See [`ffi/ui_bridge.h`](../ffi/ui_bridge.h) and `ffi/ui_stub_*.c` for reference bridges across Linux, macOS, Windows, and Android JNI (`AndroidBitmap_lockPixels` / `libjnigraphics.so`).
+
+---
+
+## 5. Full Production Reference Suite (16 Libraries + 17 APKs)
+
+For a real-world end-to-end example combining `new-lib`, `new-feature`, `add`, `--strict`, `CODEINFO.md`, `--target arm64 --shared`, and Android packaging with **Axiom App Store**, see:
+- [`apps/README.md`](../apps/README.md) — 16 ARM64 `ET_DYN` engines (`./apps/build_all.sh`)
+- [`android/README.md`](../android/README.md) — 17 signed `arm64-v8a` APKs, `AxiomUi`, and `store_catalog.json` (`./android/build_suite_apks.sh`)

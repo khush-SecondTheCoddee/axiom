@@ -1,6 +1,6 @@
-# SKILLS.md — AI Agent Guide for Axiom (`.ax`) v3.0.0
+# SKILLS.md — AI Agent Guide for Axiom (`.ax`) v8.2.0
 
-Axiom is a **pure x86-64 low-level machine-language compiler** (written directly in `asm/*.s`, zero Rust, zero C, zero libc, zero external runtime). It resolves multi-file imports with cycle detection, lexes UTF-8 and raw strings, analyzes `.ax` files against **120 static, semantic, ownership, effect, taint-bitmask & entropy-secret rules (`AX001`–`AX120`)** with exact `line:col` positions and audit-logged suppressions, emits **standalone static Linux x86-64 ELF64, ARM64 ELF64, or WASI WebAssembly binaries**, formats source deterministically (`axiom fmt`), and generates **accurate plain-English `CODEINFO.md` human reviews**.
+Axiom is a **pure Assembly low-level machine-language compiler** (`asm/*.s` for x86-64 + `asm_arm64/axiom_arm64.s` for native AArch64 hosts; zero Rust, zero C, zero libc, zero external runtime). It resolves multi-file imports with cycle detection, lexes UTF-8 and raw strings, analyzes `.ax` files against **120 static, semantic, ownership, effect, taint-bitmask & entropy-secret rules (`AX001`–`AX120`)** with exact `line:col` positions and audit-logged suppressions, emits **static Linux x86-64 / ARM64 ELF64, `ET_DYN` `.so` shared libraries (`--shared`), `ET_REL` objects (`build-obj`), WASI `.wasm`, Mach-O 64, and PE32+**, ships user extensibility (`new-lib`, `new-feature`, `add`), formats deterministically (`axiom fmt`), provides LSP v5 (`axiom lsp`), and generates **plain-English `CODEINFO.md` human reviews**.
 
 ---
 
@@ -8,9 +8,9 @@ Axiom is a **pure x86-64 low-level machine-language compiler** (written directly
 
 ```bash
 AXIOM=./axiom
-make            # Build ./axiom once using GNU as + ld -nostdlib -static -z noexecstack
-make test       # Runs verify_asm.sh (8) + audit_regression.sh (10) + v3_regression.sh (11)
-make fuzz       # Runs 200-input fuzzer (400 invocations, zero crashes)
+make            # Build static ./axiom (320,360 B, pure x86-64 asm, zero libc)
+make test       # Runs all 8 suites (verify_asm, audit, v3, v4, v5, v6, v7, v8[13/13])
+make fuzz       # Runs 1,000-input fuzzer (2,200 invocations, zero crashes)
 ```
 
 Once built, `./axiom` runs with **zero external tools** (`PATH=/nonexistent`):
@@ -18,35 +18,51 @@ Once built, `./axiom` runs with **zero external tools** (`PATH=/nonexistent`):
 1. **Check** with structured JSON diagnostics (exact `line`, `col`, and audit-logged `suppressions`):
    ```bash
    $AXIOM check path/to/file.ax --json
+   $AXIOM check path/to/file.ax --strict --json   # Warnings also fail the gate
    ```
-2. **Format** deterministically (strips trailing WS, tabs → 2 spaces, `;;` → `;`, preserves strings):
+2. **Format** deterministically:
    ```bash
    $AXIOM fmt path/to/file.ax --write
    ```
-3. **Explain** any rule ID (`AX001`–`AX120`):
+3. **Explain / List** rules (`AX001`–`AX120`):
    ```bash
    $AXIOM explain AX051 --json
-   ```
-4. **List** all 120 checks:
-   ```bash
    $AXIOM checks --json
    ```
-5. **Fix** all `"severity": "error"` diagnostics before compiling (or use `@allow(AXxxx, "reason")` / `// axiom-ignore: AXxxx reason: ...` — reason string is mandatory and audited!).
-6. **Build** standalone static binary (`x86_64`, `--target arm64`, or `--target wasm`) + auto-generate `CODEINFO.md`:
+4. **Fix** all `"severity": "error"` (and warnings under `--strict`) before compiling, or use `@allow(AXxxx, "reason")` / `// axiom-ignore: AXxxx reason: ...` — reason string is mandatory and audited.
+5. **Build** executables, shared libraries, or C-linkable objects + auto-generate `CODEINFO.md`:
    ```bash
-   PATH=/nonexistent $AXIOM build path/to/file.ax -o out_bin --codeinfo CODEINFO.md
-   PATH=/nonexistent $AXIOM build path/to/file.ax -o out_arm64 --target arm64 --codeinfo CODEINFO.md
-   PATH=/nonexistent $AXIOM build path/to/file.ax -o out.wasm --target wasm --codeinfo CODEINFO.md
+   PATH=/nonexistent $AXIOM build file.ax -o out_bin --codeinfo CODEINFO.md
+   PATH=/nonexistent $AXIOM build file.ax -o out_dbg -g --codeinfo CODEINFO.md
+   PATH=/nonexistent $AXIOM build file.ax -o out_arm64 --target arm64 --codeinfo CODEINFO.md
+   PATH=/nonexistent $AXIOM build file.ax -o out.wasm --target wasm --codeinfo CODEINFO.md
+   PATH=/nonexistent $AXIOM build file.ax -o out.macho --target macho --codeinfo CODEINFO.md
+   PATH=/nonexistent $AXIOM build file.ax -o out.exe --target pe --codeinfo CODEINFO.md
+   PATH=/nonexistent $AXIOM build lib.ax --shared -o libmy.so
+   PATH=/nonexistent $AXIOM build lib.ax --target arm64 --shared -o libmy_a64.so
+   $AXIOM build-obj ffi_mod.ax -o ffi_mod.o
    ```
-6. **Translate** any `.ax` file (even blocked/unsafe ones) to plain English for human review:
+6. **Extend** with custom libraries, features & vendored dependencies (`docs/EXTENDING.md`):
+   ```bash
+   $AXIOM new-lib my_lib
+   $AXIOM new-feature my_feat
+   $AXIOM add my_lib my_lib/lib.ax      # Runs 120 checks, vendors to vendor/, locks FNV-1a
+   ```
+7. **Android App Suite** (`android/README.md`, `apps/README.md`):
+   ```bash
+   ./apps/build_all.sh                  # Check (--strict), doc & build 16 ARM64 ET_DYN libs
+   ./android/build_axfm_apk.sh          # Build zero-copy axfm.apk (requires Android SDK + NDK)
+   ./android/build_suite_apks.sh        # Build 16 suite APKs incl. ax_store.apk + store_catalog.json
+   ```
+8. **Translate** any `.ax` file (even blocked/unsafe ones) to plain English for human review:
    ```bash
    PATH=/nonexistent $AXIOM doc path/to/file.ax -o CODEINFO.md
    ```
-7. **Verify** the review verdict in `CODEINFO.md` is **`SAFE TO RUN`** and check Section 2 (Actual Observed Behavior) and Section 3 (Functions & Call Graph) before executing `./out_bin`.
+9. **Verify** the review verdict in `CODEINFO.md` is **`SAFE TO RUN`** and check Section 2 (Actual Observed Behavior) and Section 3 (Functions & Call Graph) before executing. When checking `.so` exports, use `readelf -W --dyn-syms` so names > 21 chars are not truncated.
 
 ---
 
-## 2. Canonical Syntax (Current Machine-Code Emitters)
+## 2. Canonical Syntax
 
 ```axiom
 mod machine_demo;
@@ -65,28 +81,27 @@ fn main() -> i64 eff [io.write] {
 }
 ```
 
-Currently lowered directly to raw machine code by `asm/codegen.s` (x86-64) and `asm/codegen_arm64.s` (ARM64):
-- `const NAME: i64 = <int>;`
-- `let [mut] name [: T] = <int | "str" | escape_html("...")>;`
-- `print(<"str" | int | const | var | escape_html("...")>);`
-- Hardened HTML escaping (`<`, `>`, `&`, `"`, and `'` → `&#39;`) with backslash-escape decoding (`\"`, `\n`, `\t`)
-- x86-64 also lowers single-statement `for` accumulation loops (`O(1)` closed-form for linear sums; runtime `CPUID` AVX2 → `x86-64-v1` fallback for modular loops)
-- Embedded bare-metal integer printing via raw `sys_write` and clean `sys_exit(0)` termination
+Native lowering highlights:
+- Primitives, `const`, `let [mut]`, `print`, hardened `escape_html`, `O(1)` linear sums, runtime `CPUID` AVX2 → `x86-64-v1` fallback
+- `struct`, `impl`, tagged `enum` payloads, `Result<T, E>` / `Option<T>`, `match`, monomorphized generics `<T>` (x86-64, ARM64, WASM)
+- `trait`, `impl Trait for Struct`, `dyn Trait` fat pointers, environment-capturing closures (x86-64)
+- `if`/`else`, `while`, `loop`, `for i in a..b`, `break`/`continue`, `&&`/`||`, indirect fn pointers
+- Zero-libc `std_rt.s` (SHA-256, HMAC-SHA256, `getrandom`, UTF-8, JSON, `mmap` arena/`Vec`/`Map`, file I/O, threads, `epoll`, HTTP/1.1), `tls13_rt.s` (AES-128-GCM, TLS 1.3 record framing, X.509 DER), and `std/ui*.ax` (`Wayland`, `X11`, `AXUI v1`, `Canvas.from_raw`, `extern "C"` bridges)
 
 ---
 
 ## 3. Hard Rules Enforced by `asm/lexer.s` + `asm/checker.s`
 
 - **Comment Immunity**: `//`, `/* */`, and `///` comments are tokenized separately and never trigger security or arithmetic rules.
-- **Ownership, Moves, Borrows & Mutability (`AX021`–`AX025`, `AX030`, `AX096`, `AX116`)**: tracks `mut`, `init`, `moved`, `imm_bor` (`ref`), `mut_bor` (`mutref`), `for_var`, and shadowing per function.
+- **Ownership, Moves, Borrows & Mutability (`AX021`–`AX026`, `AX029`, `AX030`, `AX096`, `AX116`)**: enforced across function boundaries (moved args, dangling `return ref local`, aliased `mutref`), plus `mut`, `init`, and shadowing per function.
 - **Formatting (`AX001`–`AX006`)**: no trailing whitespace, no tabs (use 2 spaces), max 100 chars/line, no `;;`.
 - **Null & Panic Safety (`AX018`–`AX019`, `AX031`, `AX033`, `AX036`)**: no `null`/`nil`/`undefined`, no `.unwrap()`, no `/ 0` or `% 0`, no `<< 64`, no float literal `==`.
 - **Memory & Global State (`AX027`, `AX050`)**: no `unsafe` without `audit_unsafe`, no `static mut`.
 - **Capabilities (`AX041`–`AX048`)**: declare `cap FsRead`, `cap FsWrite`, `cap Net`, `cap Proc`, `cap Env`, `cap Clock`, `cap Rand` before calling privileged sinks; never use `cap All` or `cap Root`.
-- **Dataflow Taint & Injection (`AX051`–`AX060`)**: taint from `Tainted<T>`, `env`, and `net` propagates through aliases and helper-function calls to `sql.query`, `proc.exec`, `fs.read`, `http.html`, `net.get`, and `log.info`; sanitizers (`escape_html`, etc.) clear taint; no `eval(`, SQL/shell concat, or ReDoS `(a+)+` / `(.*)*`.
-- **Upgraded Secrets & Crypto (`AX061`–`AX070`)**: flags broad case-insensitive secret names (`api_key`, `password`, `salt`, `jwt`, `hmac`, `token`, `auth`, `credential`, `bearer`, `access_key`), 13 credential/JWT prefixes (`sk-`, `pk_live`, `AKIA`, `ASIA`, `ghp_`, `gho_`, `github_pat_`, `glpat-`, `xoxb-`, `xoxp-`, `AIza`, `eyJ`, `-----BEGIN`), and high-entropy token literals (len ≥ 20, ≥ 3 char classes, no whitespace or `<`/`>`); propagates secret status through aliases to flag `AX062` (`print`/log leaks) and `AX063` (non-constant-time `==`).
+- **Dataflow Taint & Injection (`AX051`–`AX060`)**: tracks `TAINT_SQL`/`SHELL`/`XSS`/`PATH` across `let`/`const` fragments, `head + tail + clean` helper returns, aliases, and pass-through wrappers; sanitizers (`escape_html`, `sanitize_sql`, `sanitize_cmd`, `sanitize_path`, `sanitize_url`, `sanitize_log`) clear taint; no `eval(`, SQL/shell concat, or ReDoS.
+- **Secrets & Timing Safety (`AX061`–`AX070`)**: catches broad secret names, credential/JWT prefixes, high-entropy literals, `print`/log leaks (`AX062`), and non-constant-time `==`/`!=` on secret params including `const` secrets (`AX063`). Use branchless `const_time_eq(a, b)`.
 - **Enforced Effects & Call Graph (`AX071`–`AX075`)**: every function must declare `eff [...]` (`AX071`); `eff [pure]` calling impure functions directly or transitively fails (`AX072`); undeclared observed effects fail (`AX073`); mixing `pure` and impure fails (`AX075`).
-- **Contracts & AI Hygiene (`AX081`–`AX083`, `AX089`, `AX095`, `AX100`, `AX103`, `AX109`, `AX112`, `AX119`)**: document `pub fn` with `///`; no `pre false`/`post false`/`assert false`; no `while true` or empty `Err(_) => {}`; no `HashMap` iteration; no wildcard `use mod.*;`.
+- **AArch64 vs x86-64 `openat` Flags (`std/fs.ax`)**: use `O_DIRECTORY = 0x4000` on AArch64 (`O_DIRECTORY_X64 = 0x10000` on x86-64).
 
 ---
 
