@@ -19,6 +19,7 @@
 #include <android/log.h>
 #include <android/native_window.h>
 #include <jni.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define AX_LOG_TAG "AxiomFM"
@@ -95,7 +96,7 @@ void ax_android_attach_window(ANativeWindow* win) {
 
 int64_t ax_surface_open(int64_t title_ptr, int64_t width, int64_t height) {
     (void)title_ptr;
-    AxAndroidSurface* s = (AxAndroidSurface*)__builtin_malloc(sizeof(*s));
+    AxAndroidSurface* s = (AxAndroidSurface*)malloc(sizeof(*s));
     if (!s) return 0;
     s->window = g_pending_window;
     s->w = (int)width;
@@ -131,7 +132,7 @@ int64_t ax_surface_present(int64_t handle, int64_t argb_ptr, int64_t width, int6
 int64_t ax_surface_close(int64_t handle) {
     AxAndroidSurface* s = (AxAndroidSurface*)(uintptr_t)handle;
     if (!s) return -1;
-    __builtin_free(s);
+    free(s);
     return 0;
 }
 #else

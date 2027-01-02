@@ -333,3 +333,116 @@ jobs:
           & .\artifacts\demo.exe
           if ($LASTEXITCODE -ne 0) { throw "demo.exe exited with $LASTEXITCODE" }
           Write-Host "Native Windows PE32+ execution succeeded (exit 0)!"
+
+  android-apks:
+    name: Android APKs (16 Signed arm64-v8a APKs)
+    needs: linux-x64
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host tools (binutils, clang, zip, python3)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq binutils clang zip python3
+
+      - name: Build Axiom compiler
+        run: make clean && make
+
+      - name: Build all 15 suite APKs (zero-libc ARM64 ET_DYN + JNI trampoline)
+        run: |
+          chmod +x android/build_suite_apks.sh android/build_axfm_apk.sh
+          ./android/build_suite_apks.sh
+
+      - name: Build Axiom FM APK (NDK AndroidBitmap zero-copy JNI + libaxfm.so)
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-}"
+          echo "ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-}"
+          echo "ANDROID_NDK_LATEST_HOME=${ANDROID_NDK_LATEST_HOME:-}"
+          ./android/build_axfm_apk.sh
+
+      - name: Verify all 16 signed APKs and generate SHA256SUMS.txt
+        run: |
+          ls -lh android/dist/*.apk
+          COUNT=$(ls -1 android/dist/*.apk | wc -l)
+          test "$COUNT" -eq 16
+          (cd android/dist && sha256sum *.apk > SHA256SUMS.txt)
+          cat android/dist/SHA256SUMS.txt
+
+      - name: Upload all 16 signed Android APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: axiom-android-apks
+          path: |
+            android/dist/*.apk
+            android/dist/SHA256SUMS.txt
+
+  android-jni-arm64-native:
+    name: Native ARM64 APK JNI Trampoline Test
+    needs: android-apks
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+
+    steps:
+      - name: Download all 16 signed APKs
+        uses: actions/download-artifact@v4
+        with:
+          name: axiom-android-apks
+          path: apks/
+
+      - name: Extract and execute JNI bridges inside all 15 suite APKs natively on ARM64
+        run: |
+          python3 - << 'PY'
+          import ctypes, os, tempfile, zipfile
+          apps = [
+              ("ax_calendar",    "calendar",   100),
+              ("ax_calls_mgr",   "callsmgr",   101),
+              ("ax_call_client", "callclient", 102),
+              ("ax_browser",     "browser",    103),
+              ("ax_notes",       "notes",      200),
+              ("ax_calc",        "calc",       201),
+              ("ax_clock",       "clock",      202),
+              ("ax_tasks",       "tasks",      203),
+              ("ax_contacts",    "contacts",   204),
+              ("ax_messages",    "messages",   205),
+              ("ax_recorder",    "recorder",   206),
+              ("ax_gallery",     "gallery",    207),
+              ("ax_term",        "term",       208),
+              ("ax_vault",       "vault",      209),
+              ("ax_qr",          "qr",         210),
+          ]
+          for lib, pkg_suf, fid in apps:
+              apk = f"apks/{lib}.apk"
+              assert os.path.isfile(apk), f"missing {apk}"
+              with tempfile.TemporaryDirectory() as td:
+                  with zipfile.ZipFile(apk) as z:
+                      core_p = z.extract(f"lib/arm64-v8a/lib{lib}_a64.so", td)
+                      jni_p  = z.extract(f"lib/arm64-v8a/lib{lib}_jni.so", td)
+                  os.chmod(core_p, 0o755)
+                  os.chmod(jni_p, 0o755)
+                  core = ctypes.CDLL(core_p, mode=ctypes.RTLD_GLOBAL)
+                  jni  = ctypes.CDLL(jni_p)
+                  pfx = f"Java_dev_axiom_{pkg_suf}_MainActivity_"
+                  fv = getattr(jni, pfx + "nativeVersion")
+                  fv.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+                  fv.restype = ctypes.c_int64
+                  ff = getattr(jni, pfx + "nativeFeatureId")
+                  ff.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+                  ff.restype = ctypes.c_int64
+                  fd = getattr(jni, pfx + "nativeDispatch")
+                  fd.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64]
+                  fd.restype = ctypes.c_int64
+                  fs = getattr(jni, pfx + "nativeScale")
+                  fs.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64]
+                  fs.restype = ctypes.c_int64
+                  assert fv(None, None) == 1
+                  assert ff(None, None) == fid
+                  assert fd(None, None, 1, 41) == 42
+                  assert fd(None, None, 2, 21) == 42
+                  assert fs(None, None, 1080) == 3
+                  print(f"[PASS] {lib}.apk JNI -> native ARM64 OK (fid={fid})")
+          print("All 15/15 APK JNI trampolines executed natively on ARM64 silicon (zero QEMU)!")
+          PY
