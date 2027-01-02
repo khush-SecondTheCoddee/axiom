@@ -31,6 +31,10 @@ s_kw_import:    .asciz "import"
 s_kw_use:       .asciz "use"
 s_ax_ext:       .asciz ".ax"
 s_slash:        .asciz "/"
+s_pfx_vendor:   .asciz "vendor/"
+s_pfx_feat:     .asciz "features/"
+s_pfx_std:      .asciz "std/"
+s_pfx_core:     .asciz "core/"
 
 .text
 
@@ -324,30 +328,36 @@ mod_visit:
     mov  byte ptr [rdi + rcx + 1], 'a'
     mov  byte ptr [rdi + rcx + 2], 'x'
     mov  byte ptr [rdi + rcx + 3], 0
-    # Store dir + name.ax into queue slot if that file exists
+    # Probe resolution order: <dir>/<name>.ax, vendor/<name>.ax, features/<name>.ax, std/<name>.ax, core/<name>.ax
     mov  rax, r15
     shl  rax, 6
-    lea  rdi, [rsp + 256 + rax]
-    lea  rsi, [rsp + 0]
-    mov  rdx, 30
-    call mod_copy_cstr
-    mov  rcx, rax
-    mov  rax, r15
-    shl  rax, 6
-    add  rax, rcx
-    lea  rdi, [rsp + 256 + rax]
-    lea  rsi, [MOD_PATH_BUF]
-    mov  rdx, 30
-    call mod_copy_cstr
-    # Only queue if file actually exists (so `use foo;` missing doesn't break standalone tests!)
-    mov  rax, r15
-    shl  rax, 6
-    lea  rdi, [rsp + 256 + rax]
-    lea  rsi, [MOD_DIR_BUF]
-    mov  rdx, 8
-    call read_file_all
-    test rax, rax
-    js   .mv_skip_ln
+    lea  r12, [rsp + 256 + rax]      # queue slot (64B)
+    # 1. Try <dir>/<name>.ax
+    mov  rdi, r12; lea rsi, [rsp + 0]; mov rdx, 30; call mod_copy_cstr
+    lea  rdi, [r12 + rax]; lea rsi, [MOD_PATH_BUF]; mov rdx, 30; call mod_copy_cstr
+    mov  rdi, r12; lea rsi, [MOD_DIR_BUF]; mov rdx, 8; call read_file_all
+    test rax, rax; jns .mv_u_ok
+    # 2. Try vendor/<name>.ax
+    mov  rdi, r12; lea rsi, [s_pfx_vendor]; mov rdx, 16; call mod_copy_cstr
+    lea  rdi, [r12 + rax]; lea rsi, [MOD_PATH_BUF]; mov rdx, 44; call mod_copy_cstr
+    mov  rdi, r12; lea rsi, [MOD_DIR_BUF]; mov rdx, 8; call read_file_all
+    test rax, rax; jns .mv_u_ok
+    # 3. Try features/<name>.ax
+    mov  rdi, r12; lea rsi, [s_pfx_feat]; mov rdx, 16; call mod_copy_cstr
+    lea  rdi, [r12 + rax]; lea rsi, [MOD_PATH_BUF]; mov rdx, 44; call mod_copy_cstr
+    mov  rdi, r12; lea rsi, [MOD_DIR_BUF]; mov rdx, 8; call read_file_all
+    test rax, rax; jns .mv_u_ok
+    # 4. Try std/<name>.ax
+    mov  rdi, r12; lea rsi, [s_pfx_std]; mov rdx, 16; call mod_copy_cstr
+    lea  rdi, [r12 + rax]; lea rsi, [MOD_PATH_BUF]; mov rdx, 44; call mod_copy_cstr
+    mov  rdi, r12; lea rsi, [MOD_DIR_BUF]; mov rdx, 8; call read_file_all
+    test rax, rax; jns .mv_u_ok
+    # 5. Try core/<name>.ax
+    mov  rdi, r12; lea rsi, [s_pfx_core]; mov rdx, 16; call mod_copy_cstr
+    lea  rdi, [r12 + rax]; lea rsi, [MOD_PATH_BUF]; mov rdx, 44; call mod_copy_cstr
+    mov  rdi, r12; lea rsi, [MOD_DIR_BUF]; mov rdx, 8; call read_file_all
+    test rax, rax; js .mv_skip_ln
+.mv_u_ok:
     inc  r15
     jmp  .mv_skip_ln
 

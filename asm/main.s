@@ -26,6 +26,9 @@ cmd_build:      .asciz "build"
 cmd_run:        .asciz "run"
 cmd_test:       .asciz "test"
 cmd_init:       .asciz "init"
+cmd_new_lib_s:  .asciz "new-lib"
+cmd_new_feat_s: .asciz "new-feature"
+cmd_add_s:      .asciz "add"
 cmd_ast:        .asciz "ast"
 cmd_build_obj:  .asciz "build-obj"
 default_obj:    .asciz "axiom.o"
@@ -85,6 +88,9 @@ msg_usage:
     .ascii "  ./axiom run <file.ax>                                Compile & execute in one step (fork/execve)\n"
     .ascii "  ./axiom test <file.ax>                               Verify 120 checks + run test blocks\n"
     .ascii "  ./axiom init                                         Scaffold axiom.toml, axiom.lock, main.ax\n"
+    .ascii "  ./axiom new-lib <name>                               Scaffold custom library package (lib.ax + lock)\n"
+    .ascii "  ./axiom new-feature <name>                           Scaffold custom feature plugin in features/\n"
+    .ascii "  ./axiom add <name> <path.ax>                         Verify (120 checks) & vendor dep into vendor/\n"
     .ascii "  ./axiom ast <file.ax>                                Parse and print typed AST tree\n"
     .ascii "  ./axiom check <file.ax> [--json]                     Run 120 checks + modules + suppressions\n"
     .ascii "  ./axiom fmt <file.ax> [--write]                      Deterministic source formatter\n"
@@ -242,6 +248,24 @@ _start:
     call str_eq
     test rax, rax
     jnz  .do_init
+
+    mov  rdi, r14
+    lea  rsi, [cmd_new_lib_s]
+    call str_eq
+    test rax, rax
+    jnz  .do_new_lib
+
+    mov  rdi, r14
+    lea  rsi, [cmd_new_feat_s]
+    call str_eq
+    test rax, rax
+    jnz  .do_new_feat
+
+    mov  rdi, r14
+    lea  rsi, [cmd_add_s]
+    call str_eq
+    test rax, rax
+    jnz  .do_add
 
     mov  rdi, r14
     lea  rsi, [cmd_ast]
@@ -1067,6 +1091,31 @@ append_check_json:
     call write_file_all
     lea  rdi, [msg_init_ok]; call print_cstr
     xor  rdi, rdi
+    call sys_exit_code
+
+.do_new_lib:
+    cmp  r12, 3
+    jl   .do_usage
+    mov  rdi, qword ptr [r13 + 16]
+    call cmd_new_lib
+    mov  rdi, rax
+    call sys_exit_code
+
+.do_new_feat:
+    cmp  r12, 3
+    jl   .do_usage
+    mov  rdi, qword ptr [r13 + 16]
+    call cmd_new_feature
+    mov  rdi, rax
+    call sys_exit_code
+
+.do_add:
+    cmp  r12, 4
+    jl   .do_usage
+    mov  rdi, qword ptr [r13 + 16]
+    mov  rsi, qword ptr [r13 + 24]
+    call cmd_add_dep
+    mov  rdi, rax
     call sys_exit_code
 
 # ------------------------------------------------------------------

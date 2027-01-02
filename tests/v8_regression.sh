@@ -277,5 +277,58 @@ else
   fail "Custom user shared library check failed: $CUST_OK"
 fi
 
+# 11. User extensibility: new-lib, new-feature, security-gated add (vendor/ + FNV-1a lock), use resolution
+EXT_DIR="$TMP/ext_ws"
+mkdir -p "$EXT_DIR"
+AXIOM_ABS="$(pwd)/axiom"
+EXT_OK=$(
+  cd "$EXT_DIR"
+  "$AXIOM_ABS" init > /dev/null
+  "$AXIOM_ABS" new-lib audio_dsp > /dev/null
+  "$AXIOM_ABS" new-feature sensors > /dev/null
+  "$AXIOM_ABS" check audio_dsp/lib.ax --json | jq -e '.ok == true and .errors == 0' > /dev/null
+  "$AXIOM_ABS" check features/sensors.ax --json | jq -e '.ok == true and .errors == 0' > /dev/null
+  "$AXIOM_ABS" add audio_dsp audio_dsp/lib.ax > /dev/null
+  test -f vendor/audio_dsp.ax
+  grep -q 'audio_dsp = { path = "vendor/audio_dsp.ax" }' axiom.toml
+  grep -q 'fnv64 = "0x' axiom.lock
+  # Security gate must refuse unsafe dependency
+  printf 'mod evil;\nfn main() -> i64 { eval("bad"); return 0; }\n' > evil.ax
+  if "$AXIOM_ABS" add evil_dep evil.ax > /dev/null 2>&1; then
+    echo "FAIL_EVIL_ALLOWED"; exit 0
+  fi
+  test ! -f vendor/evil_dep.ax
+  # Verify use resolution pulls from vendor/ and features/
+  cat > app.ax << 'EOF'
+mod app;
+use audio_dsp;
+use sensors;
+fn main() -> i64 eff [pure] {
+  return audio_dsp_add(sensors_enabled(), audio_dsp_version());
+}
+EOF
+  "$AXIOM_ABS" check app.ax --json | jq -e '.ok == true and .errors == 0' > /dev/null
+  # Compile scaffolded custom library to .so and call via ctypes
+  PATH=/nonexistent "$AXIOM_ABS" build audio_dsp/lib.ax --shared -o libaudio_dsp.so --codeinfo ad.md > /dev/null
+  python3 - << 'PY'
+import ctypes
+lib = ctypes.CDLL("./libaudio_dsp.so")
+lib.audio_dsp_version.restype = ctypes.c_int64
+lib.audio_dsp_add.argtypes = [ctypes.c_int64, ctypes.c_int64]
+lib.audio_dsp_add.restype = ctypes.c_int64
+lib.audio_dsp_transform.argtypes = [ctypes.c_int64]
+lib.audio_dsp_transform.restype = ctypes.c_int64
+assert lib.audio_dsp_version() == 1
+assert lib.audio_dsp_add(20, 22) == 42
+assert lib.audio_dsp_transform(5) == 11
+print("OK")
+PY
+)
+if [ "$EXT_OK" = "OK" ]; then
+  ok "User extensibility (new-lib, new-feature, security-gated add/vendor/lock, use resolution, live .so)"
+else
+  fail "User extensibility check failed: $EXT_OK"
+fi
+
 echo "=== v8.0.0 Summary: $PASS passed, $FAIL failed ==="
 test "$FAIL" -eq 0
