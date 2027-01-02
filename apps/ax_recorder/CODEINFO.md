@@ -27,10 +27,12 @@
 
 | Function | Line | Visibility | Declared Effects | Actual Observed Effects |
 | --- | --- | --- | --- | --- |
-| `ax_recorder_version` | 11 | public | pure | pure |
-| `ax_recorder_feature_id` | 18 | public | pure | pure |
-| `ax_recorder_dispatch` | 25 | public | pure | pure |
-| `ax_recorder_scale` | 38 | public | pure | pure |
+| `ax_recorder_version` | 9 | public | pure | pure |
+| `ax_recorder_feature_id` | 14 | public | pure | pure |
+| `ax_recorder_dispatch` | 19 | public | pure | pure |
+| `ax_recorder_scale` | 26 | public | pure | pure |
+| `ax_rec_bps` | 34 | public | pure | pure |
+| `ax_rec_dur_sec` | 39 | public | pure | pure |
 
 ### Call Graph (Function Relationships)
 

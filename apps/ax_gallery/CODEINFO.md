@@ -27,10 +27,13 @@
 
 | Function | Line | Visibility | Declared Effects | Actual Observed Effects |
 | --- | --- | --- | --- | --- |
-| `ax_gallery_version` | 11 | public | pure | pure |
-| `ax_gallery_feature_id` | 18 | public | pure | pure |
-| `ax_gallery_dispatch` | 25 | public | pure | pure |
-| `ax_gallery_scale` | 38 | public | pure | pure |
+| `ax_gallery_version` | 9 | public | pure | pure |
+| `ax_gallery_feature_id` | 14 | public | pure | pure |
+| `ax_gallery_dispatch` | 19 | public | pure | pure |
+| `ax_gallery_scale` | 26 | public | pure | pure |
+| `ax_gal_fit_w` | 34 | public | pure | pure |
+| `ax_gal_fit_h` | 44 | public | pure | pure |
+| `ax_gal_grid_cols` | 54 | public | pure | pure |
 
 ### Call Graph (Function Relationships)
 

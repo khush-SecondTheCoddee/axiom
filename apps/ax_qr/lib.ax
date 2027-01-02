@@ -1,49 +1,60 @@
 mod ax_qr;
 
 /// Axiom Android Suite: QR Code Scanner & Decoder
-/// Feature plugin: features/qr_decode.ax
-/// Shared dep: vendor/ax_common.ax
 /// Target: ARM64 ET_DYN libax_qr_a64.so
-const APP_VERSION: i64 = 1;
+const APP_VERSION: i64 = 2;
 const FEATURE_ID: i64 = 210;
 
 /// Returns library ABI version.
-pub fn ax_qr_version() -> i64
-  eff [pure]
-{
+pub fn ax_qr_version() -> i64 eff [pure] {
   return APP_VERSION;
 }
 
 /// Returns unique feature plugin identifier.
-pub fn ax_qr_feature_id() -> i64
-  eff [pure]
-{
+pub fn ax_qr_feature_id() -> i64 eff [pure] {
   return FEATURE_ID;
 }
 
 /// Primary action dispatcher returning deterministic status code.
-pub fn ax_qr_dispatch(op: i64, arg: i64) -> i64
-  eff [pure]
-{
-  if op == 1 {
-    return arg + 1;
-  }
-  if op == 2 {
-    return arg * 2;
-  }
+pub fn ax_qr_dispatch(op: i64, arg: i64) -> i64 eff [pure] {
+  if op == 1 { return arg + 1; }
+  if op == 2 { return arg * 2; }
   return arg;
 }
 
-/// DPI-scaled layout metric helper (matches clamp(width / 360, 1, 3)).
-pub fn ax_qr_scale(width: i64) -> i64
-  eff [pure]
-{
+/// DPI-scaled layout metric helper (clamp(width / 360, 1, 3)).
+pub fn ax_qr_scale(width: i64) -> i64 eff [pure] {
   let s = width / 360;
-  if s < 1 {
-    return 1;
-  }
-  if s > 3 {
-    return 3;
-  }
+  if s < 1 { return 1; }
+  if s > 3 { return 3; }
   return s;
+}
+
+/// Returns QR Version (1..6, byte mode, ECC-L) needed for payload length.
+pub fn ax_qr_ver_for_len(len: i64) -> i64 eff [pure] {
+  if len <= 17 { return 1; }
+  if len <= 32 { return 2; }
+  if len <= 53 { return 3; }
+  if len <= 78 { return 4; }
+  if len <= 106 { return 5; }
+  if len <= 134 { return 6; }
+  return 0;
+}
+
+/// Returns QR matrix module width (21 + 4*(v-1)) for version v (1..6).
+pub fn ax_qr_modules(ver: i64) -> i64 eff [pure] {
+  if ver < 1 { return 0; }
+  if ver > 6 { return 0; }
+  return 17 + (ver * 4);
+}
+
+/// Returns max byte capacity for QR version v (1..6, ECC-L).
+pub fn ax_qr_cap_bytes(ver: i64) -> i64 eff [pure] {
+  if ver == 1 { return 17; }
+  if ver == 2 { return 32; }
+  if ver == 3 { return 53; }
+  if ver == 4 { return 78; }
+  if ver == 5 { return 106; }
+  if ver == 6 { return 134; }
+  return 0;
 }

@@ -1,49 +1,47 @@
 mod ax_tasks;
 
 /// Axiom Android Suite: Tasks & Reminders
-/// Feature plugin: features/task_store.ax
-/// Shared dep: vendor/ax_common.ax
 /// Target: ARM64 ET_DYN libax_tasks_a64.so
-const APP_VERSION: i64 = 1;
+const APP_VERSION: i64 = 2;
 const FEATURE_ID: i64 = 203;
 
 /// Returns library ABI version.
-pub fn ax_tasks_version() -> i64
-  eff [pure]
-{
+pub fn ax_tasks_version() -> i64 eff [pure] {
   return APP_VERSION;
 }
 
 /// Returns unique feature plugin identifier.
-pub fn ax_tasks_feature_id() -> i64
-  eff [pure]
-{
+pub fn ax_tasks_feature_id() -> i64 eff [pure] {
   return FEATURE_ID;
 }
 
 /// Primary action dispatcher returning deterministic status code.
-pub fn ax_tasks_dispatch(op: i64, arg: i64) -> i64
-  eff [pure]
-{
-  if op == 1 {
-    return arg + 1;
-  }
-  if op == 2 {
-    return arg * 2;
-  }
+pub fn ax_tasks_dispatch(op: i64, arg: i64) -> i64 eff [pure] {
+  if op == 1 { return arg + 1; }
+  if op == 2 { return arg * 2; }
   return arg;
 }
 
-/// DPI-scaled layout metric helper (matches clamp(width / 360, 1, 3)).
-pub fn ax_tasks_scale(width: i64) -> i64
-  eff [pure]
-{
+/// DPI-scaled layout metric helper (clamp(width / 360, 1, 3)).
+pub fn ax_tasks_scale(width: i64) -> i64 eff [pure] {
   let s = width / 360;
-  if s < 1 {
-    return 1;
-  }
-  if s > 3 {
-    return 3;
-  }
+  if s < 1 { return 1; }
+  if s > 3 { return 3; }
   return s;
+}
+
+/// Returns integer completion percentage (0..100).
+pub fn ax_tsk_pct(done: i64, total: i64) -> i64 eff [pure] {
+  if total <= 0 { return 0; }
+  let p = (done * 100) / total;
+  if p < 0 { return 0; }
+  if p > 100 { return 100; }
+  return p;
+}
+
+/// Scores task weight from priority (1..3) and overdue flag (0/1).
+pub fn ax_tsk_weight(prio: i64, overdue: i64) -> i64 eff [pure] {
+  let base = prio * 10;
+  if overdue != 0 { return base + 25; }
+  return base;
 }

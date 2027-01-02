@@ -1,49 +1,48 @@
 mod ax_vault;
 
 /// Axiom Android Suite: Encrypted Key-Value Vault
-/// Feature plugin: features/encrypted_kv.ax
-/// Shared dep: vendor/ax_common.ax
 /// Target: ARM64 ET_DYN libax_vault_a64.so
-const APP_VERSION: i64 = 1;
+const APP_VERSION: i64 = 2;
 const FEATURE_ID: i64 = 209;
 
 /// Returns library ABI version.
-pub fn ax_vault_version() -> i64
-  eff [pure]
-{
+pub fn ax_vault_version() -> i64 eff [pure] {
   return APP_VERSION;
 }
 
 /// Returns unique feature plugin identifier.
-pub fn ax_vault_feature_id() -> i64
-  eff [pure]
-{
+pub fn ax_vault_feature_id() -> i64 eff [pure] {
   return FEATURE_ID;
 }
 
 /// Primary action dispatcher returning deterministic status code.
-pub fn ax_vault_dispatch(op: i64, arg: i64) -> i64
-  eff [pure]
-{
-  if op == 1 {
-    return arg + 1;
-  }
-  if op == 2 {
-    return arg * 2;
-  }
+pub fn ax_vault_dispatch(op: i64, arg: i64) -> i64 eff [pure] {
+  if op == 1 { return arg + 1; }
+  if op == 2 { return arg * 2; }
   return arg;
 }
 
-/// DPI-scaled layout metric helper (matches clamp(width / 360, 1, 3)).
-pub fn ax_vault_scale(width: i64) -> i64
-  eff [pure]
-{
+/// DPI-scaled layout metric helper (clamp(width / 360, 1, 3)).
+pub fn ax_vault_scale(width: i64) -> i64 eff [pure] {
   let s = width / 360;
-  if s < 1 {
-    return 1;
-  }
-  if s > 3 {
-    return 3;
-  }
+  if s < 1 { return 1; }
+  if s > 3 { return 3; }
   return s;
+}
+
+/// Scores password strength 0..100 from length and character classes (0..4).
+pub fn ax_vlt_strength(len: i64, classes: i64) -> i64 eff [pure] {
+  if len <= 0 { return 0; }
+  let mut score = len * 4;
+  if score > 60 { score = 60; }
+  let bonus = classes * 10;
+  let total = score + bonus;
+  if total > 100 { return 100; }
+  return total;
+}
+
+/// Branch-safe integer equality helper returning 1 if equal else 0.
+pub fn ax_vlt_eq(a: i64, b: i64) -> i64 eff [pure] {
+  if a == b { return 1; }
+  return 0;
 }

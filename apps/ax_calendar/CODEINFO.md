@@ -27,10 +27,13 @@
 
 | Function | Line | Visibility | Declared Effects | Actual Observed Effects |
 | --- | --- | --- | --- | --- |
-| `ax_calendar_version` | 11 | public | pure | pure |
-| `ax_calendar_feature_id` | 18 | public | pure | pure |
-| `ax_calendar_dispatch` | 25 | public | pure | pure |
-| `ax_calendar_scale` | 38 | public | pure | pure |
+| `ax_calendar_version` | 9 | public | pure | pure |
+| `ax_calendar_feature_id` | 14 | public | pure | pure |
+| `ax_calendar_dispatch` | 19 | public | pure | pure |
+| `ax_calendar_scale` | 26 | public | pure | pure |
+| `ax_cal_is_leap` | 34 | public | pure | pure |
+| `ax_cal_days_in_month` | 48 | public | pure | pure |
+| `ax_cal_dow` | 63 | public | pure | pure |
 
 ### Call Graph (Function Relationships)
 

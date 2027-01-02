@@ -27,10 +27,18 @@
 
 | Function | Line | Visibility | Declared Effects | Actual Observed Effects |
 | --- | --- | --- | --- | --- |
-| `ax_calc_version` | 11 | public | pure | pure |
-| `ax_calc_feature_id` | 18 | public | pure | pure |
-| `ax_calc_dispatch` | 25 | public | pure | pure |
-| `ax_calc_scale` | 38 | public | pure | pure |
+| `ax_calc_version` | 9 | public | pure | pure |
+| `ax_calc_feature_id` | 14 | public | pure | pure |
+| `ax_calc_dispatch` | 19 | public | pure | pure |
+| `ax_calc_scale` | 26 | public | pure | pure |
+| `ax_calc_add` | 34 | public | pure | pure |
+| `ax_calc_sub` | 39 | public | pure | pure |
+| `ax_calc_mul` | 44 | public | pure | pure |
+| `ax_calc_div` | 49 | public | pure | pure |
+| `ax_calc_mod` | 55 | public | pure | pure |
+| `ax_calc_sq` | 61 | public | pure | pure |
+| `ax_calc_cube` | 66 | public | pure | pure |
+| `ax_calc_abs` | 71 | public | pure | pure |
 
 ### Call Graph (Function Relationships)
 

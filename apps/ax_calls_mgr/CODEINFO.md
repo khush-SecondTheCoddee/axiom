@@ -27,10 +27,12 @@
 
 | Function | Line | Visibility | Declared Effects | Actual Observed Effects |
 | --- | --- | --- | --- | --- |
-| `ax_calls_mgr_version` | 11 | public | pure | pure |
-| `ax_calls_mgr_feature_id` | 18 | public | pure | pure |
-| `ax_calls_mgr_dispatch` | 25 | public | pure | pure |
-| `ax_calls_mgr_scale` | 38 | public | pure | pure |
+| `ax_calls_mgr_version` | 9 | public | pure | pure |
+| `ax_calls_mgr_feature_id` | 14 | public | pure | pure |
+| `ax_calls_mgr_dispatch` | 19 | public | pure | pure |
+| `ax_calls_mgr_scale` | 26 | public | pure | pure |
+| `ax_cm_priority` | 34 | public | pure | pure |
+| `ax_cm_billed_mins` | 46 | public | pure | pure |
 
 ### Call Graph (Function Relationships)
 

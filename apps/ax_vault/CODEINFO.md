@@ -27,10 +27,12 @@
 
 | Function | Line | Visibility | Declared Effects | Actual Observed Effects |
 | --- | --- | --- | --- | --- |
-| `ax_vault_version` | 11 | public | pure | pure |
-| `ax_vault_feature_id` | 18 | public | pure | pure |
-| `ax_vault_dispatch` | 25 | public | pure | pure |
-| `ax_vault_scale` | 38 | public | pure | pure |
+| `ax_vault_version` | 9 | public | pure | pure |
+| `ax_vault_feature_id` | 14 | public | pure | pure |
+| `ax_vault_dispatch` | 19 | public | pure | pure |
+| `ax_vault_scale` | 26 | public | pure | pure |
+| `ax_vlt_strength` | 34 | public | pure | pure |
+| `ax_vlt_eq` | 45 | public | pure | pure |
 
 ### Call Graph (Function Relationships)
 

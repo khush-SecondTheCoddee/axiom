@@ -1,49 +1,51 @@
 mod ax_calls_mgr;
 
 /// Axiom Android Suite: Calls & Notification Manager
-/// Feature plugin: features/wa_notifications.ax
-/// Shared dep: vendor/ax_common.ax
 /// Target: ARM64 ET_DYN libax_calls_mgr_a64.so
-const APP_VERSION: i64 = 1;
+const APP_VERSION: i64 = 2;
 const FEATURE_ID: i64 = 101;
 
 /// Returns library ABI version.
-pub fn ax_calls_mgr_version() -> i64
-  eff [pure]
-{
+pub fn ax_calls_mgr_version() -> i64 eff [pure] {
   return APP_VERSION;
 }
 
 /// Returns unique feature plugin identifier.
-pub fn ax_calls_mgr_feature_id() -> i64
-  eff [pure]
-{
+pub fn ax_calls_mgr_feature_id() -> i64 eff [pure] {
   return FEATURE_ID;
 }
 
 /// Primary action dispatcher returning deterministic status code.
-pub fn ax_calls_mgr_dispatch(op: i64, arg: i64) -> i64
-  eff [pure]
-{
-  if op == 1 {
-    return arg + 1;
-  }
-  if op == 2 {
-    return arg * 2;
-  }
+pub fn ax_calls_mgr_dispatch(op: i64, arg: i64) -> i64 eff [pure] {
+  if op == 1 { return arg + 1; }
+  if op == 2 { return arg * 2; }
   return arg;
 }
 
-/// DPI-scaled layout metric helper (matches clamp(width / 360, 1, 3)).
-pub fn ax_calls_mgr_scale(width: i64) -> i64
-  eff [pure]
-{
+/// DPI-scaled layout metric helper (clamp(width / 360, 1, 3)).
+pub fn ax_calls_mgr_scale(width: i64) -> i64 eff [pure] {
   let s = width / 360;
-  if s < 1 {
-    return 1;
-  }
-  if s > 3 {
+  if s < 1 { return 1; }
+  if s > 3 { return 3; }
+  return s;
+}
+
+/// Classifies call priority (3=missed urgent, 2=incoming, 1=outgoing).
+pub fn ax_cm_priority(kind: i64, dur_s: i64) -> i64 eff [pure] {
+  if kind == 3 {
     return 3;
   }
-  return s;
+  if kind == 1 {
+    if dur_s == 0 { return 3; }
+    return 2;
+  }
+  return 1;
+}
+
+/// Rounds call duration in seconds up to billed minutes.
+pub fn ax_cm_billed_mins(dur_s: i64) -> i64 eff [pure] {
+  if dur_s <= 0 {
+    return 0;
+  }
+  return (dur_s + 59) / 60;
 }

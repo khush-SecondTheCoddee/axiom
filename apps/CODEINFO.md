@@ -5,7 +5,7 @@
 ## 1. Quick Summary
 
 - **Source file:** `ax_qr/lib.ax`
-- **Compiled machine binary:** `dist/libax_qr_a64.so`
+- **Compiled machine binary:** `/tmp/tmp5sacp37n/libax_qr.so`
 - **Execution backend:** Standalone static ELF64 machine code (zero external tools, zero libc)
 - **Automated checks run:** 120 rules (`AX001`–`AX120`)
 - **Check results:** **0 error(s)**, **0 warning(s)**, **0 note(s)**
@@ -27,10 +27,13 @@
 
 | Function | Line | Visibility | Declared Effects | Actual Observed Effects |
 | --- | --- | --- | --- | --- |
-| `ax_qr_version` | 11 | public | pure | pure |
-| `ax_qr_feature_id` | 18 | public | pure | pure |
-| `ax_qr_dispatch` | 25 | public | pure | pure |
-| `ax_qr_scale` | 38 | public | pure | pure |
+| `ax_qr_version` | 9 | public | pure | pure |
+| `ax_qr_feature_id` | 14 | public | pure | pure |
+| `ax_qr_dispatch` | 19 | public | pure | pure |
+| `ax_qr_scale` | 26 | public | pure | pure |
+| `ax_qr_ver_for_len` | 34 | public | pure | pure |
+| `ax_qr_modules` | 45 | public | pure | pure |
+| `ax_qr_cap_bytes` | 52 | public | pure | pure |
 
 ### Call Graph (Function Relationships)
 
@@ -46,5 +49,5 @@ Zero errors, zero warnings, and zero notes across all 120 checks.
 Compiled straight into standalone static **ELF64 / WASM machine code** (zero Rust, zero Python, zero C, zero libc):
 
 ```bash
-dist/libax_qr_a64.so
+/tmp/tmp5sacp37n/libax_qr.so
 ```

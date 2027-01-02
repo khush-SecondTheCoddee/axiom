@@ -1,49 +1,50 @@
 mod ax_clock;
 
 /// Axiom Android Suite: World Clock & Alarms
-/// Feature plugin: features/alarm_timer.ax
-/// Shared dep: vendor/ax_common.ax
 /// Target: ARM64 ET_DYN libax_clock_a64.so
-const APP_VERSION: i64 = 1;
+const APP_VERSION: i64 = 2;
 const FEATURE_ID: i64 = 202;
 
 /// Returns library ABI version.
-pub fn ax_clock_version() -> i64
-  eff [pure]
-{
+pub fn ax_clock_version() -> i64 eff [pure] {
   return APP_VERSION;
 }
 
 /// Returns unique feature plugin identifier.
-pub fn ax_clock_feature_id() -> i64
-  eff [pure]
-{
+pub fn ax_clock_feature_id() -> i64 eff [pure] {
   return FEATURE_ID;
 }
 
 /// Primary action dispatcher returning deterministic status code.
-pub fn ax_clock_dispatch(op: i64, arg: i64) -> i64
-  eff [pure]
-{
-  if op == 1 {
-    return arg + 1;
-  }
-  if op == 2 {
-    return arg * 2;
-  }
+pub fn ax_clock_dispatch(op: i64, arg: i64) -> i64 eff [pure] {
+  if op == 1 { return arg + 1; }
+  if op == 2 { return arg * 2; }
   return arg;
 }
 
-/// DPI-scaled layout metric helper (matches clamp(width / 360, 1, 3)).
-pub fn ax_clock_scale(width: i64) -> i64
-  eff [pure]
-{
+/// DPI-scaled layout metric helper (clamp(width / 360, 1, 3)).
+pub fn ax_clock_scale(width: i64) -> i64 eff [pure] {
   let s = width / 360;
-  if s < 1 {
-    return 1;
-  }
-  if s > 3 {
-    return 3;
-  }
+  if s < 1 { return 1; }
+  if s > 3 { return 3; }
   return s;
+}
+
+/// Wraps hour offset safely into [0, 23].
+pub fn ax_clk_wrap_hour(hour: i64, offset: i64) -> i64 eff [pure] {
+  let raw = (hour + offset) % 24;
+  if raw < 0 { return raw + 24; }
+  return raw;
+}
+
+/// Converts milliseconds into whole elapsed seconds.
+pub fn ax_clk_ms_sec(ms: i64) -> i64 eff [pure] {
+  if ms <= 0 { return 0; }
+  return ms / 1000;
+}
+
+/// Converts total seconds into whole minutes (0..59 within hour).
+pub fn ax_clk_sec_min(sec: i64) -> i64 eff [pure] {
+  if sec <= 0 { return 0; }
+  return (sec / 60) % 60;
 }

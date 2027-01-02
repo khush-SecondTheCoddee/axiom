@@ -27,10 +27,13 @@
 
 | Function | Line | Visibility | Declared Effects | Actual Observed Effects |
 | --- | --- | --- | --- | --- |
-| `ax_browser_version` | 11 | public | pure | pure |
-| `ax_browser_feature_id` | 18 | public | pure | pure |
-| `ax_browser_dispatch` | 25 | public | pure | pure |
-| `ax_browser_scale` | 38 | public | pure | pure |
+| `ax_browser_version` | 9 | public | pure | pure |
+| `ax_browser_feature_id` | 14 | public | pure | pure |
+| `ax_browser_dispatch` | 19 | public | pure | pure |
+| `ax_browser_scale` | 26 | public | pure | pure |
+| `ax_br_default_port` | 34 | public | pure | pure |
+| `ax_br_is_tls` | 43 | public | pure | pure |
+| `ax_br_hist_step` | 50 | public | pure | pure |
 
 ### Call Graph (Function Relationships)
 

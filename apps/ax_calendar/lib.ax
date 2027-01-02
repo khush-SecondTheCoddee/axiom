@@ -1,49 +1,82 @@
 mod ax_calendar;
 
 /// Axiom Android Suite: Calendar & Event Scheduler
-/// Feature plugin: features/calendar_sync.ax
-/// Shared dep: vendor/ax_common.ax
 /// Target: ARM64 ET_DYN libax_calendar_a64.so
-const APP_VERSION: i64 = 1;
+const APP_VERSION: i64 = 2;
 const FEATURE_ID: i64 = 100;
 
 /// Returns library ABI version.
-pub fn ax_calendar_version() -> i64
-  eff [pure]
-{
+pub fn ax_calendar_version() -> i64 eff [pure] {
   return APP_VERSION;
 }
 
 /// Returns unique feature plugin identifier.
-pub fn ax_calendar_feature_id() -> i64
-  eff [pure]
-{
+pub fn ax_calendar_feature_id() -> i64 eff [pure] {
   return FEATURE_ID;
 }
 
 /// Primary action dispatcher returning deterministic status code.
-pub fn ax_calendar_dispatch(op: i64, arg: i64) -> i64
-  eff [pure]
-{
-  if op == 1 {
-    return arg + 1;
-  }
-  if op == 2 {
-    return arg * 2;
-  }
+pub fn ax_calendar_dispatch(op: i64, arg: i64) -> i64 eff [pure] {
+  if op == 1 { return arg + 1; }
+  if op == 2 { return arg * 2; }
   return arg;
 }
 
-/// DPI-scaled layout metric helper (matches clamp(width / 360, 1, 3)).
-pub fn ax_calendar_scale(width: i64) -> i64
-  eff [pure]
-{
+/// DPI-scaled layout metric helper (clamp(width / 360, 1, 3)).
+pub fn ax_calendar_scale(width: i64) -> i64 eff [pure] {
   let s = width / 360;
-  if s < 1 {
+  if s < 1 { return 1; }
+  if s > 3 { return 3; }
+  return s;
+}
+
+/// Returns 1 if year is a Gregorian leap year, else 0.
+pub fn ax_cal_is_leap(y: i64) -> i64 eff [pure] {
+  if y % 400 == 0 {
     return 1;
   }
-  if s > 3 {
-    return 3;
+  if y % 100 == 0 {
+    return 0;
   }
-  return s;
+  if y % 4 == 0 {
+    return 1;
+  }
+  return 0;
+}
+
+/// Returns number of days in month m (1..12) of year y.
+pub fn ax_cal_days_in_month(y: i64, m: i64) -> i64 eff [pure] {
+  if m == 2 {
+    if y % 400 == 0 { return 29; }
+    if y % 100 == 0 { return 28; }
+    if y % 4 == 0 { return 29; }
+    return 28;
+  }
+  if m == 4 { return 30; }
+  if m == 6 { return 30; }
+  if m == 9 { return 30; }
+  if m == 11 { return 30; }
+  return 31;
+}
+
+/// Sakamoto day-of-week: 0=Sun, 1=Mon, ..., 6=Sat.
+pub fn ax_cal_dow(y: i64, m: i64, d: i64) -> i64 eff [pure] {
+  let mut yy = y;
+  if m < 3 {
+    yy = yy - 1;
+  }
+  let mut off = 0;
+  if m == 2 { off = 3; }
+  if m == 3 { off = 2; }
+  if m == 4 { off = 5; }
+  if m == 5 { off = 0; }
+  if m == 6 { off = 3; }
+  if m == 7 { off = 5; }
+  if m == 8 { off = 1; }
+  if m == 9 { off = 4; }
+  if m == 10 { off = 6; }
+  if m == 11 { off = 2; }
+  if m == 12 { off = 4; }
+  let raw = yy + (yy / 4) - (yy / 100) + (yy / 400) + off + d;
+  return raw % 7;
 }

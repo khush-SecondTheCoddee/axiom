@@ -1,49 +1,58 @@
 mod ax_gallery;
 
 /// Axiom Android Suite: Media Gallery & Thumbs
-/// Feature plugin: features/thumb_cache.ax
-/// Shared dep: vendor/ax_common.ax
 /// Target: ARM64 ET_DYN libax_gallery_a64.so
-const APP_VERSION: i64 = 1;
+const APP_VERSION: i64 = 2;
 const FEATURE_ID: i64 = 207;
 
 /// Returns library ABI version.
-pub fn ax_gallery_version() -> i64
-  eff [pure]
-{
+pub fn ax_gallery_version() -> i64 eff [pure] {
   return APP_VERSION;
 }
 
 /// Returns unique feature plugin identifier.
-pub fn ax_gallery_feature_id() -> i64
-  eff [pure]
-{
+pub fn ax_gallery_feature_id() -> i64 eff [pure] {
   return FEATURE_ID;
 }
 
 /// Primary action dispatcher returning deterministic status code.
-pub fn ax_gallery_dispatch(op: i64, arg: i64) -> i64
-  eff [pure]
-{
-  if op == 1 {
-    return arg + 1;
-  }
-  if op == 2 {
-    return arg * 2;
-  }
+pub fn ax_gallery_dispatch(op: i64, arg: i64) -> i64 eff [pure] {
+  if op == 1 { return arg + 1; }
+  if op == 2 { return arg * 2; }
   return arg;
 }
 
-/// DPI-scaled layout metric helper (matches clamp(width / 360, 1, 3)).
-pub fn ax_gallery_scale(width: i64) -> i64
-  eff [pure]
-{
+/// DPI-scaled layout metric helper (clamp(width / 360, 1, 3)).
+pub fn ax_gallery_scale(width: i64) -> i64 eff [pure] {
   let s = width / 360;
-  if s < 1 {
-    return 1;
-  }
-  if s > 3 {
-    return 3;
-  }
+  if s < 1 { return 1; }
+  if s > 3 { return 3; }
   return s;
+}
+
+/// Computes aspect-fit thumbnail width within max_dim square box.
+pub fn ax_gal_fit_w(w: i64, h: i64, max_dim: i64) -> i64 eff [pure] {
+  if w <= 0 { return max_dim; }
+  if h <= 0 { return max_dim; }
+  if w >= h { return max_dim; }
+  let out = (w * max_dim) / h;
+  if out < 1 { return 1; }
+  return out;
+}
+
+/// Computes aspect-fit thumbnail height within max_dim square box.
+pub fn ax_gal_fit_h(w: i64, h: i64, max_dim: i64) -> i64 eff [pure] {
+  if w <= 0 { return max_dim; }
+  if h <= 0 { return max_dim; }
+  if h >= w { return max_dim; }
+  let out = (h * max_dim) / w;
+  if out < 1 { return 1; }
+  return out;
+}
+
+/// Recommends grid column count based on screen width in pixels.
+pub fn ax_gal_grid_cols(screen_w: i64) -> i64 eff [pure] {
+  if screen_w >= 1400 { return 4; }
+  if screen_w >= 900 { return 3; }
+  return 2;
 }

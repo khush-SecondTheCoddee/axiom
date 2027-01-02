@@ -1,49 +1,43 @@
 mod ax_recorder;
 
 /// Axiom Android Suite: PCM Voice Recorder
-/// Feature plugin: features/pcm_capture.ax
-/// Shared dep: vendor/ax_common.ax
 /// Target: ARM64 ET_DYN libax_recorder_a64.so
-const APP_VERSION: i64 = 1;
+const APP_VERSION: i64 = 2;
 const FEATURE_ID: i64 = 206;
 
 /// Returns library ABI version.
-pub fn ax_recorder_version() -> i64
-  eff [pure]
-{
+pub fn ax_recorder_version() -> i64 eff [pure] {
   return APP_VERSION;
 }
 
 /// Returns unique feature plugin identifier.
-pub fn ax_recorder_feature_id() -> i64
-  eff [pure]
-{
+pub fn ax_recorder_feature_id() -> i64 eff [pure] {
   return FEATURE_ID;
 }
 
 /// Primary action dispatcher returning deterministic status code.
-pub fn ax_recorder_dispatch(op: i64, arg: i64) -> i64
-  eff [pure]
-{
-  if op == 1 {
-    return arg + 1;
-  }
-  if op == 2 {
-    return arg * 2;
-  }
+pub fn ax_recorder_dispatch(op: i64, arg: i64) -> i64 eff [pure] {
+  if op == 1 { return arg + 1; }
+  if op == 2 { return arg * 2; }
   return arg;
 }
 
-/// DPI-scaled layout metric helper (matches clamp(width / 360, 1, 3)).
-pub fn ax_recorder_scale(width: i64) -> i64
-  eff [pure]
-{
+/// DPI-scaled layout metric helper (clamp(width / 360, 1, 3)).
+pub fn ax_recorder_scale(width: i64) -> i64 eff [pure] {
   let s = width / 360;
-  if s < 1 {
-    return 1;
-  }
-  if s > 3 {
-    return 3;
-  }
+  if s < 1 { return 1; }
+  if s > 3 { return 3; }
   return s;
+}
+
+/// Computes uncompressed PCM byte rate (bytes/sec).
+pub fn ax_rec_bps(hz: i64, bits: i64, ch: i64) -> i64 eff [pure] {
+  return hz * (bits / 8) * ch;
+}
+
+/// Estimates audio duration in seconds from byte size and byte rate.
+pub fn ax_rec_dur_sec(bytes: i64, bps: i64) -> i64 eff [pure] {
+  if bps <= 0 { return 0; }
+  if bytes <= 0 { return 0; }
+  return bytes / bps;
 }

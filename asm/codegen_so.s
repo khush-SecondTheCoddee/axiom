@@ -1000,17 +1000,17 @@ compile_ax_custom_so:
     inc  rcx; jmp .p4_ct
 
 .p4_ds:
-    # Build .dynstr at 0x0300: "\0<soname>\0<fn0>\0<fn1>\0..."
-    mov  byte ptr [CSO_IMG + 0x0300], 0
+    # Build .dynstr at 0x0400: "\0<soname>\0<fn0>\0<fn1>\0..." (up to 2KB, zero overlap with .dynsym!)
+    mov  byte ptr [CSO_IMG + 0x0400], 0
     mov  r14, 1                     # dynstr cursor
     lea  rsi, [CSO_SONAME]
 .p4_son:
     mov  al, byte ptr [rsi]
-    mov  byte ptr [CSO_IMG + 0x0300 + r14], al
+    mov  byte ptr [CSO_IMG + 0x0400 + r14], al
     inc  r14; inc rsi
     test al, al; jnz .p4_son
 
-    # Populate .dynsym at 0x0200 (1 + FN_CNT entries x 24B)
+    # Populate .dynsym at 0x0200 (1 + FN_CNT entries x 24B, max 17*24 = 408B < 0x200!)
     xor  r12, r12
 .p4_sym:
     cmp  r12, qword ptr [CSO_FN_CNT]; jge .p4_hash
@@ -1029,34 +1029,34 @@ compile_ax_custom_so:
     mov  rsi, rbx
 .p4_fnc:
     mov  al, byte ptr [rsi]
-    mov  byte ptr [CSO_IMG + 0x0300 + r14], al
+    mov  byte ptr [CSO_IMG + 0x0400 + r14], al
     inc  r14; inc rsi
     test al, al; jnz .p4_fnc
     inc  r12; jmp .p4_sym
 
 .p4_hash:
-    # SysV .hash at 0x0400: nbucket=7, nchain=1+FN_CNT
+    # SysV .hash at 0x0C00: nbucket=7, nchain=1+FN_CNT
     mov  r15, qword ptr [CSO_FN_CNT]; inc r15           # nchain
-    mov  dword ptr [CSO_IMG + 0x0400 + 0], 7            # nbucket
-    mov  dword ptr [CSO_IMG + 0x0400 + 4], r15d         # nchain
+    mov  dword ptr [CSO_IMG + 0x0C00 + 0], 7            # nbucket
+    mov  dword ptr [CSO_IMG + 0x0C00 + 4], r15d         # nchain
     mov  rbx, 1
 .p4_hl:
     cmp  rbx, r15; jge .p4_dyn
     imul rax, rbx, 24
     mov  ecx, dword ptr [CSO_IMG + 0x0200 + rax]
-    lea  rdi, [CSO_IMG + 0x0300 + rcx]
+    lea  rdi, [CSO_IMG + 0x0400 + rcx]
     call cso_elf_hash
     xor  edx, edx; mov ecx, 7; div ecx                  # edx = bucket (0..6)
-    mov  r8d, dword ptr [CSO_IMG + 0x0400 + 8 + rdx*4]
-    mov  dword ptr [CSO_IMG + 0x0400 + 8 + rdx*4], ebx
-    mov  dword ptr [CSO_IMG + 0x0400 + 36 + rbx*4], r8d # 8 + 7*4 = 36
+    mov  r8d, dword ptr [CSO_IMG + 0x0C00 + 8 + rdx*4]
+    mov  dword ptr [CSO_IMG + 0x0C00 + 8 + rdx*4], ebx
+    mov  dword ptr [CSO_IMG + 0x0C00 + 36 + rbx*4], r8d # 8 + 7*4 = 36
     inc  rbx; jmp .p4_hl
 
 .p4_dyn:
     # .dynamic at 0x10000 (RW PT_LOAD[1])
-    mov  qword ptr [CSO_IMG + 0x10000 + 0],  4;  mov qword ptr [CSO_IMG + 0x10000 + 8],  0x400  # DT_HASH
-    mov  qword ptr [CSO_IMG + 0x10000 + 16], 5;  mov qword ptr [CSO_IMG + 0x10000 + 24], 0x300  # DT_STRTAB
-    mov  qword ptr [CSO_IMG + 0x10000 + 32], 6;  mov qword ptr [CSO_IMG + 0x10000 + 40], 0x200  # DT_SYMTAB
+    mov  qword ptr [CSO_IMG + 0x10000 + 0],  4;  mov qword ptr [CSO_IMG + 0x10000 + 8],  0x0C00 # DT_HASH
+    mov  qword ptr [CSO_IMG + 0x10000 + 16], 5;  mov qword ptr [CSO_IMG + 0x10000 + 24], 0x0400 # DT_STRTAB
+    mov  qword ptr [CSO_IMG + 0x10000 + 32], 6;  mov qword ptr [CSO_IMG + 0x10000 + 40], 0x0200 # DT_SYMTAB
     mov  qword ptr [CSO_IMG + 0x10000 + 48], 10; mov qword ptr [CSO_IMG + 0x10000 + 56], r14    # DT_STRSZ
     mov  qword ptr [CSO_IMG + 0x10000 + 64], 11; mov qword ptr [CSO_IMG + 0x10000 + 72], 24     # DT_SYMENT
     mov  qword ptr [CSO_IMG + 0x10000 + 80], 14; mov qword ptr [CSO_IMG + 0x10000 + 88], 1      # DT_SONAME
@@ -1137,14 +1137,14 @@ compile_ax_custom_so:
     mov  qword ptr [CSO_IMG + 0x10580 + 48], 8; mov qword ptr [CSO_IMG + 0x10580 + 56], 24
     # [3] .dynstr
     mov  dword ptr [CSO_IMG + 0x105c0 + 0],  15; mov dword ptr [CSO_IMG + 0x105c0 + 4],  3
-    mov  qword ptr [CSO_IMG + 0x105c0 + 8],  2;  mov qword ptr [CSO_IMG + 0x105c0 + 16], 0x300
-    mov  qword ptr [CSO_IMG + 0x105c0 + 24], 0x300; mov qword ptr [CSO_IMG + 0x105c0 + 32], r14
+    mov  qword ptr [CSO_IMG + 0x105c0 + 8],  2;  mov qword ptr [CSO_IMG + 0x105c0 + 16], 0x0400
+    mov  qword ptr [CSO_IMG + 0x105c0 + 24], 0x0400; mov qword ptr [CSO_IMG + 0x105c0 + 32], r14
     mov  qword ptr [CSO_IMG + 0x105c0 + 48], 1
     # [4] .hash
     lea  rax, [r15 * 4 + 36]
     mov  dword ptr [CSO_IMG + 0x10600 + 0],  23; mov dword ptr [CSO_IMG + 0x10600 + 4],  5
-    mov  qword ptr [CSO_IMG + 0x10600 + 8],  2;  mov qword ptr [CSO_IMG + 0x10600 + 16], 0x400
-    mov  qword ptr [CSO_IMG + 0x10600 + 24], 0x400; mov qword ptr [CSO_IMG + 0x10600 + 32], rax
+    mov  qword ptr [CSO_IMG + 0x10600 + 8],  2;  mov qword ptr [CSO_IMG + 0x10600 + 16], 0x0C00
+    mov  qword ptr [CSO_IMG + 0x10600 + 24], 0x0C00; mov qword ptr [CSO_IMG + 0x10600 + 32], rax
     mov  dword ptr [CSO_IMG + 0x10600 + 40], 2; mov qword ptr [CSO_IMG + 0x10600 + 48], 8
     mov  qword ptr [CSO_IMG + 0x10600 + 56], 4
     # [5] .dynamic

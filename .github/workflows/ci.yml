@@ -260,7 +260,7 @@ jobs:
               ff = getattr(al, f"{app}_feature_id"); ff.restype = ctypes.c_int64
               fd = getattr(al, f"{app}_dispatch"); fd.argtypes = [ctypes.c_int64, ctypes.c_int64]; fd.restype = ctypes.c_int64
               fs = getattr(al, f"{app}_scale"); fs.argtypes = [ctypes.c_int64]; fs.restype = ctypes.c_int64
-              assert fv() == 1 and ff() == fid
+              assert fv() == 2 and ff() == fid
               assert fd(1, 41) == 42 and fd(2, 21) == 42
               assert fs(480) == 1 and fs(720) == 2 and fs(1080) == 3 and fs(1440) == 3
           print("All 15/15 Android ARM64 ET_DYN app libraries executed natively!")
@@ -398,23 +398,23 @@ jobs:
           python3 - << 'PY'
           import ctypes, os, tempfile, zipfile
           apps = [
-              ("ax_calendar",    "calendar",   100),
-              ("ax_calls_mgr",   "callsmgr",   101),
-              ("ax_call_client", "callclient", 102),
-              ("ax_browser",     "browser",    103),
-              ("ax_notes",       "notes",      200),
-              ("ax_calc",        "calc",       201),
-              ("ax_clock",       "clock",      202),
-              ("ax_tasks",       "tasks",      203),
-              ("ax_contacts",    "contacts",   204),
-              ("ax_messages",    "messages",   205),
-              ("ax_recorder",    "recorder",   206),
-              ("ax_gallery",     "gallery",    207),
-              ("ax_term",        "term",       208),
-              ("ax_vault",       "vault",      209),
-              ("ax_qr",          "qr",         210),
+              ("ax_calendar",    "calendar",   100, [("nativeIsLeap", [2024], 1), ("nativeDaysInMonth", [2024, 2], 29), ("nativeDow", [2027, 1, 2], 6)]),
+              ("ax_calls_mgr",   "callsmgr",   101, [("nativePriority", [3, 0], 3), ("nativeBilledMins", [61], 2)]),
+              ("ax_call_client", "callclient", 102, [("nativeKbps", [48000, 16, 2], 1536), ("nativeFrameBytes", [16000, 16, 1], 640)]),
+              ("ax_browser",     "browser",    103, [("nativeDefaultPort", [2], 443), ("nativeIsTls", [2], 1), ("nativeHistStep", [0, -1, 5], 0)]),
+              ("ax_notes",       "notes",      200, [("nativeReadMins", [450], 3), ("nativeDigest", [10, 2, 1], 1566)]),
+              ("ax_calc",        "calc",       201, [("nativeAdd", [19, 23], 42), ("nativeSub", [50, 8], 42), ("nativeMul", [6, 7], 42), ("nativeDiv", [84, 2], 42), ("nativeDiv", [84, 0], 0), ("nativeMod", [47, 5], 2), ("nativeSq", [9], 81), ("nativeCube", [4], 64), ("nativeAbs", [-42], 42)]),
+              ("ax_clock",       "clock",      202, [("nativeWrapHour", [22, 5], 3), ("nativeWrapHour", [2, -5], 21), ("nativeMsSec", [45200], 45), ("nativeSecMin", [3725], 2)]),
+              ("ax_tasks",       "tasks",      203, [("nativePct", [3, 4], 75), ("nativeWeight", [3, 1], 55)]),
+              ("ax_contacts",    "contacts",   204, [("nativeValidLen", [10], 1), ("nativeBucket", [65], 0)]),
+              ("ax_messages",    "messages",   205, [("nativeSegments", [161, 0], 2), ("nativeRemaining", [100, 0], 60)]),
+              ("ax_recorder",    "recorder",   206, [("nativeBps", [16000, 16, 1], 32000), ("nativeDurSec", [160000, 32000], 5)]),
+              ("ax_gallery",     "gallery",    207, [("nativeFitW", [1000, 2000, 300], 150), ("nativeFitH", [2000, 1000, 300], 150), ("nativeGridCols", [1080], 3)]),
+              ("ax_term",        "term",       208, [("nativeWrapLines", [161, 80], 3), ("nativeHistIdx", [0, -1, 5], 0)]),
+              ("ax_vault",       "vault",      209, [("nativeStrength", [16, 4], 100), ("nativeEq", [99, 99], 1)]),
+              ("ax_qr",          "qr",         210, [("nativeVerForLen", [40], 3), ("nativeModules", [3], 29), ("nativeCapBytes", [6], 134)]),
           ]
-          for lib, pkg_suf, fid in apps:
+          for lib, pkg_suf, fid, checks in apps:
               apk = f"apks/{lib}.apk"
               assert os.path.isfile(apk), f"missing {apk}"
               with tempfile.TemporaryDirectory() as td:
@@ -427,22 +427,21 @@ jobs:
                   jni  = ctypes.CDLL(jni_p)
                   pfx = f"Java_dev_axiom_{pkg_suf}_MainActivity_"
                   fv = getattr(jni, pfx + "nativeVersion")
-                  fv.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-                  fv.restype = ctypes.c_int64
+                  fv.argtypes = [ctypes.c_void_p, ctypes.c_void_p]; fv.restype = ctypes.c_int64
                   ff = getattr(jni, pfx + "nativeFeatureId")
-                  ff.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-                  ff.restype = ctypes.c_int64
+                  ff.argtypes = [ctypes.c_void_p, ctypes.c_void_p]; ff.restype = ctypes.c_int64
                   fd = getattr(jni, pfx + "nativeDispatch")
-                  fd.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64]
-                  fd.restype = ctypes.c_int64
+                  fd.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64]; fd.restype = ctypes.c_int64
                   fs = getattr(jni, pfx + "nativeScale")
-                  fs.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64]
-                  fs.restype = ctypes.c_int64
-                  assert fv(None, None) == 1
-                  assert ff(None, None) == fid
-                  assert fd(None, None, 1, 41) == 42
-                  assert fd(None, None, 2, 21) == 42
-                  assert fs(None, None, 1080) == 3
-                  print(f"[PASS] {lib}.apk JNI -> native ARM64 OK (fid={fid})")
-          print("All 15/15 APK JNI trampolines executed natively on ARM64 silicon (zero QEMU)!")
+                  fs.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64]; fs.restype = ctypes.c_int64
+                  assert fv(None, None) == 2 and ff(None, None) == fid
+                  assert fd(None, None, 1, 41) == 42 and fs(None, None, 1080) == 3
+                  for jfn, args, want in checks:
+                      fn = getattr(jni, pfx + jfn)
+                      fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p] + [ctypes.c_int64] * len(args)
+                      fn.restype = ctypes.c_int64
+                      got = fn(None, None, *args)
+                      assert got == want, f"{lib}.{jfn}{args} got {got}, want {want}"
+                  print(f"[PASS] {lib}.apk JNI -> {len(checks)+4} native ARM64 checks OK (fid={fid})")
+          print("All 15/15 real APK JNI domain bridges executed natively on ARM64 silicon (zero QEMU)!")
           PY

@@ -27,10 +27,12 @@
 
 | Function | Line | Visibility | Declared Effects | Actual Observed Effects |
 | --- | --- | --- | --- | --- |
-| `ax_call_client_version` | 11 | public | pure | pure |
-| `ax_call_client_feature_id` | 18 | public | pure | pure |
-| `ax_call_client_dispatch` | 25 | public | pure | pure |
-| `ax_call_client_scale` | 38 | public | pure | pure |
+| `ax_call_client_version` | 9 | public | pure | pure |
+| `ax_call_client_feature_id` | 14 | public | pure | pure |
+| `ax_call_client_dispatch` | 19 | public | pure | pure |
+| `ax_call_client_scale` | 26 | public | pure | pure |
+| `ax_voip_kbps` | 34 | public | pure | pure |
+| `ax_voip_frame_bytes` | 40 | public | pure | pure |
 
 ### Call Graph (Function Relationships)
 

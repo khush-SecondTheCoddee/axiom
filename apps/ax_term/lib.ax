@@ -1,49 +1,47 @@
 mod ax_term;
 
 /// Axiom Android Suite: Terminal & PTY Bridge
-/// Feature plugin: features/pty_bridge.ax
-/// Shared dep: vendor/ax_common.ax
 /// Target: ARM64 ET_DYN libax_term_a64.so
-const APP_VERSION: i64 = 1;
+const APP_VERSION: i64 = 2;
 const FEATURE_ID: i64 = 208;
 
 /// Returns library ABI version.
-pub fn ax_term_version() -> i64
-  eff [pure]
-{
+pub fn ax_term_version() -> i64 eff [pure] {
   return APP_VERSION;
 }
 
 /// Returns unique feature plugin identifier.
-pub fn ax_term_feature_id() -> i64
-  eff [pure]
-{
+pub fn ax_term_feature_id() -> i64 eff [pure] {
   return FEATURE_ID;
 }
 
 /// Primary action dispatcher returning deterministic status code.
-pub fn ax_term_dispatch(op: i64, arg: i64) -> i64
-  eff [pure]
-{
-  if op == 1 {
-    return arg + 1;
-  }
-  if op == 2 {
-    return arg * 2;
-  }
+pub fn ax_term_dispatch(op: i64, arg: i64) -> i64 eff [pure] {
+  if op == 1 { return arg + 1; }
+  if op == 2 { return arg * 2; }
   return arg;
 }
 
-/// DPI-scaled layout metric helper (matches clamp(width / 360, 1, 3)).
-pub fn ax_term_scale(width: i64) -> i64
-  eff [pure]
-{
+/// DPI-scaled layout metric helper (clamp(width / 360, 1, 3)).
+pub fn ax_term_scale(width: i64) -> i64 eff [pure] {
   let s = width / 360;
-  if s < 1 {
-    return 1;
-  }
-  if s > 3 {
-    return 3;
-  }
+  if s < 1 { return 1; }
+  if s > 3 { return 3; }
   return s;
+}
+
+/// Computes wrapped line count for monospace terminal output.
+pub fn ax_trm_wrap_lines(len: i64, cols: i64) -> i64 eff [pure] {
+  if cols <= 0 { return 1; }
+  if len <= 0 { return 1; }
+  return (len + cols - 1) / cols;
+}
+
+/// Wraps command history index cleanly within [0, count).
+pub fn ax_trm_hist_idx(idx: i64, delta: i64, count: i64) -> i64 eff [pure] {
+  if count <= 0 { return 0; }
+  let next = idx + delta;
+  if next < 0 { return 0; }
+  if next >= count { return count - 1; }
+  return next;
 }

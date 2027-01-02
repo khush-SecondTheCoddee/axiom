@@ -27,10 +27,12 @@
 
 | Function | Line | Visibility | Declared Effects | Actual Observed Effects |
 | --- | --- | --- | --- | --- |
-| `ax_term_version` | 11 | public | pure | pure |
-| `ax_term_feature_id` | 18 | public | pure | pure |
-| `ax_term_dispatch` | 25 | public | pure | pure |
-| `ax_term_scale` | 38 | public | pure | pure |
+| `ax_term_version` | 9 | public | pure | pure |
+| `ax_term_feature_id` | 14 | public | pure | pure |
+| `ax_term_dispatch` | 19 | public | pure | pure |
+| `ax_term_scale` | 26 | public | pure | pure |
+| `ax_trm_wrap_lines` | 34 | public | pure | pure |
+| `ax_trm_hist_idx` | 41 | public | pure | pure |
 
 ### Call Graph (Function Relationships)
 

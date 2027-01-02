@@ -27,10 +27,12 @@
 
 | Function | Line | Visibility | Declared Effects | Actual Observed Effects |
 | --- | --- | --- | --- | --- |
-| `ax_messages_version` | 11 | public | pure | pure |
-| `ax_messages_feature_id` | 18 | public | pure | pure |
-| `ax_messages_dispatch` | 25 | public | pure | pure |
-| `ax_messages_scale` | 38 | public | pure | pure |
+| `ax_messages_version` | 9 | public | pure | pure |
+| `ax_messages_feature_id` | 14 | public | pure | pure |
+| `ax_messages_dispatch` | 19 | public | pure | pure |
+| `ax_messages_scale` | 26 | public | pure | pure |
+| `ax_msg_segments` | 34 | public | pure | pure |
+| `ax_msg_remaining` | 45 | public | pure | pure |
 
 ### Call Graph (Function Relationships)
 

@@ -27,10 +27,13 @@
 
 | Function | Line | Visibility | Declared Effects | Actual Observed Effects |
 | --- | --- | --- | --- | --- |
-| `ax_clock_version` | 11 | public | pure | pure |
-| `ax_clock_feature_id` | 18 | public | pure | pure |
-| `ax_clock_dispatch` | 25 | public | pure | pure |
-| `ax_clock_scale` | 38 | public | pure | pure |
+| `ax_clock_version` | 9 | public | pure | pure |
+| `ax_clock_feature_id` | 14 | public | pure | pure |
+| `ax_clock_dispatch` | 19 | public | pure | pure |
+| `ax_clock_scale` | 26 | public | pure | pure |
+| `ax_clk_wrap_hour` | 34 | public | pure | pure |
+| `ax_clk_ms_sec` | 41 | public | pure | pure |
+| `ax_clk_sec_min` | 47 | public | pure | pure |
 
 ### Call Graph (Function Relationships)
 

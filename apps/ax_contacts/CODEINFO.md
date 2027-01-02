@@ -27,10 +27,12 @@
 
 | Function | Line | Visibility | Declared Effects | Actual Observed Effects |
 | --- | --- | --- | --- | --- |
-| `ax_contacts_version` | 11 | public | pure | pure |
-| `ax_contacts_feature_id` | 18 | public | pure | pure |
-| `ax_contacts_dispatch` | 25 | public | pure | pure |
-| `ax_contacts_scale` | 38 | public | pure | pure |
+| `ax_contacts_version` | 9 | public | pure | pure |
+| `ax_contacts_feature_id` | 14 | public | pure | pure |
+| `ax_contacts_dispatch` | 19 | public | pure | pure |
+| `ax_contacts_scale` | 26 | public | pure | pure |
+| `ax_cnt_valid_len` | 34 | public | pure | pure |
+| `ax_cnt_bucket` | 41 | public | pure | pure |
 
 ### Call Graph (Function Relationships)
 

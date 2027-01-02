@@ -27,10 +27,13 @@
 
 | Function | Line | Visibility | Declared Effects | Actual Observed Effects |
 | --- | --- | --- | --- | --- |
-| `ax_qr_version` | 11 | public | pure | pure |
-| `ax_qr_feature_id` | 18 | public | pure | pure |
-| `ax_qr_dispatch` | 25 | public | pure | pure |
-| `ax_qr_scale` | 38 | public | pure | pure |
+| `ax_qr_version` | 9 | public | pure | pure |
+| `ax_qr_feature_id` | 14 | public | pure | pure |
+| `ax_qr_dispatch` | 19 | public | pure | pure |
+| `ax_qr_scale` | 26 | public | pure | pure |
+| `ax_qr_ver_for_len` | 34 | public | pure | pure |
+| `ax_qr_modules` | 45 | public | pure | pure |
+| `ax_qr_cap_bytes` | 52 | public | pure | pure |
 
 ### Call Graph (Function Relationships)
 
