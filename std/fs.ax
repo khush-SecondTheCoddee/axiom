@@ -29,8 +29,14 @@ pub const O_WRONLY: i64 = 1;
 pub const O_RDWR: i64 = 2;
 pub const O_CREAT: i64 = 64;
 pub const O_TRUNC: i64 = 512;
-pub const O_DIRECTORY: i64 = 16384;     // AArch64 Linux O_DIRECTORY = 040000 (octal)
-pub const O_DIRECTORY_X64: i64 = 65536; // x86-64 Linux O_DIRECTORY = 0200000 (octal)
+pub const O_DIRECTORY: i64 = 16384;      // AArch64 Linux O_DIRECTORY = 0x4000 (040000 octal)
+pub const O_NOFOLLOW: i64 = 32768;       // AArch64 Linux O_NOFOLLOW  = 0x8000 (0100000 octal)
+pub const O_DIRECT: i64 = 65536;         // AArch64 Linux O_DIRECT    = 0x10000 (0200000 octal)
+pub const O_LARGEFILE: i64 = 131072;     // AArch64 Linux O_LARGEFILE = 0x20000 (0400000 octal)
+pub const O_DIRECT_X64: i64 = 16384;     // x86-64 Linux O_DIRECT    = 0x4000
+pub const O_LARGEFILE_X64: i64 = 32768;  // x86-64 Linux O_LARGEFILE = 0x8000
+pub const O_DIRECTORY_X64: i64 = 65536;  // x86-64 Linux O_DIRECTORY = 0x10000
+pub const O_NOFOLLOW_X64: i64 = 131072;  // x86-64 Linux O_NOFOLLOW  = 0x20000
 pub const DT_DIR: i64 = 4;
 pub const DT_REG: i64 = 8;
 

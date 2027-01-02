@@ -330,5 +330,101 @@ else
   fail "User extensibility check failed: $EXT_OK"
 fi
 
+# 12. Folder double-tap regression (--fb 1080 2400 --root /tmp/test_dir): valid, empty & unreadable dirs, NO SIGSEGV
+DT_OK=$(python3 - "$TMP/axfm_gui" << 'PY'
+import os, shutil, stat, subprocess, sys, tempfile
+bin_path = sys.argv[1]
+base = tempfile.mkdtemp(prefix="axfm_dt_")
+sz = 1080 * 2400 * 4
+unreadable = None
+try:
+    # Deterministically test each dir type as row 0 (scale=3: list_y=408, row_h=144 -> row 0 y=480, BACK x=348 y=84)
+    # (a) Valid non-empty subdir
+    r_valid = os.path.join(base, "r_valid")
+    sub = os.path.join(r_valid, "sub")
+    os.makedirs(sub)
+    open(os.path.join(sub, "hello.txt"), "w").write("hello from subdir\n")
+    p1 = subprocess.run([bin_path, "--fb", "1080", "2400", "--root", r_valid],
+                        input=b"T 200 480\nT 200 480\nT 348 84\nQ\n",
+                        capture_output=True, timeout=30)
+    assert p1.returncode == 0, f"valid subdir double-tap crashed: rc={p1.returncode}"
+    assert len(p1.stdout) == 4 * sz, f"valid subdir frame bytes={len(p1.stdout)}, want {4*sz}"
+
+    # (b) Empty subdir
+    r_empty = os.path.join(base, "r_empty")
+    os.makedirs(os.path.join(r_empty, "empty_dir"))
+    p2 = subprocess.run([bin_path, "--fb", "1080", "2400", "--root", r_empty],
+                        input=b"T 200 480\nT 200 480\nT 348 84\nQ\n",
+                        capture_output=True, timeout=30)
+    assert p2.returncode == 0, f"empty subdir double-tap crashed: rc={p2.returncode}"
+    assert len(p2.stdout) == 4 * sz, f"empty subdir frame bytes={len(p2.stdout)}, want {4*sz}"
+
+    # (c) Unreadable subdir (chmod 000) — must NOT SIGSEGV (exit 139) and must roll back cleanly
+    r_unr = os.path.join(base, "r_unr")
+    unreadable = os.path.join(r_unr, "no_perm")
+    os.makedirs(unreadable)
+    os.chmod(unreadable, 0)
+    p3 = subprocess.run([bin_path, "--fb", "1080", "2400", "--root", r_unr],
+                        input=b"T 200 480\nT 200 480\nT 348 84\nQ\n",
+                        capture_output=True, timeout=30)
+    assert p3.returncode == 0, f"unreadable subdir double-tap crashed: rc={p3.returncode}"
+    assert len(p3.stdout) == 4 * sz, f"unreadable subdir frame bytes={len(p3.stdout)}, want {4*sz}"
+
+    # (d) Combined single-root check (/tmp/test_dir style with all three entries)
+    r_all = os.path.join(base, "r_all")
+    os.makedirs(os.path.join(r_all, "valid", "nested"))
+    os.makedirs(os.path.join(r_all, "empty"))
+    p4 = subprocess.run([bin_path, "--fb", "1080", "2400", "--root", r_all],
+                        input=b"T 200 480\nT 200 480\nT 348 84\nT 200 624\nT 200 624\nT 348 84\nQ\n",
+                        capture_output=True, timeout=30)
+    assert p4.returncode == 0, f"combined root double-tap crashed: rc={p4.returncode}"
+    assert len(p4.stdout) == 7 * sz, f"combined frame bytes={len(p4.stdout)}, want {7*sz}"
+    print("OK")
+finally:
+    if unreadable and os.path.exists(unreadable):
+        os.chmod(unreadable, stat.S_IRWXU)
+    shutil.rmtree(base, ignore_errors=True)
+PY
+)
+if [ "$DT_OK" = "OK" ]; then
+  ok "Folder double-tap regression at 1080x2400 (valid, empty, chmod-000 unreadable dir -> exit 0, exact frame bytes)"
+else
+  fail "Folder double-tap regression failed: $DT_OK"
+fi
+
+# 13. 15-app Android ARM64 ET_DYN suite (apps/)
+SUITE_OK=$(python3 - << 'PY'
+import json, re, subprocess
+from pathlib import Path
+apps_dir = Path("apps")
+suite = [
+    "ax_calendar", "ax_calls_mgr", "ax_call_client", "ax_browser",
+    "ax_notes", "ax_calc", "ax_clock", "ax_tasks", "ax_contacts",
+    "ax_messages", "ax_recorder", "ax_gallery", "ax_term", "ax_vault", "ax_qr",
+]
+for app in suite:
+    lib_ax = apps_dir / app / "lib.ax"
+    so = apps_dir / "dist" / f"lib{app}_a64.so"
+    doc = apps_dir / app / "CODEINFO.md"
+    assert lib_ax.is_file() and doc.is_file() and so.is_file(), f"missing artifact for {app}"
+    chk = json.loads(subprocess.check_output(["./axiom", "check", str(lib_ax), "--strict", "--json"], text=True))
+    assert chk.get("ok") is True and chk.get("errors") == 0 and chk.get("warnings", 0) == 0, f"{app}: {chk}"
+    hdr = subprocess.check_output(["readelf", "-h", str(so)], text=True)
+    ph = subprocess.check_output(["readelf", "-lW", str(so)], text=True)
+    ds = subprocess.check_output(["readelf", "-W", "--dyn-syms", str(so)], text=True)
+    assert "DYN (Shared object file)" in hdr and "AArch64" in hdr
+    assert "RWE" not in ph
+    assert re.search(r"LOAD\s+.*R E\s+0x10000", ph) and re.search(r"LOAD\s+.*RW\s+0x10000", ph)
+    for suf in ("version", "feature_id", "dispatch", "scale"):
+        assert f"{app}_{suf}" in ds, f"missing {app}_{suf} in {so}"
+print("OK")
+PY
+)
+if [ "$SUITE_OK" = "OK" ]; then
+  ok "Android ARM64 ET_DYN suite (15/15 apps: strict 0e/0w, CODEINFO.md, W^X 0x10000, wide .dynsym)"
+else
+  fail "Android ARM64 ET_DYN suite failed: $SUITE_OK"
+fi
+
 echo "=== v8.0.0 Summary: $PASS passed, $FAIL failed ==="
 test "$FAIL" -eq 0

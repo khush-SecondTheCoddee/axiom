@@ -1,0 +1,16 @@
+mod local_vault;
+
+/// Feature plugin for ax_notes: Offline Notes & Vault.
+const FEATURE_LOCAL_VAULT_ID: i64 = 200;
+
+pub fn local_vault_enabled() -> i64
+  eff [pure]
+{
+  return 1;
+}
+
+pub fn local_vault_id() -> i64
+  eff [pure]
+{
+  return FEATURE_LOCAL_VAULT_ID;
+}

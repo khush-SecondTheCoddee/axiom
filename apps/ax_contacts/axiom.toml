@@ -1,0 +1,10 @@
+[package]
+name = "ax_contacts"
+version = "0.1.0"
+kind = "lib"
+entry = "lib.ax"
+
+[dependencies]
+
+[features]
+default = []

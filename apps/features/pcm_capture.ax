@@ -1,0 +1,16 @@
+mod pcm_capture;
+
+/// Feature plugin for ax_recorder: PCM Voice Recorder.
+const FEATURE_PCM_CAPTURE_ID: i64 = 206;
+
+pub fn pcm_capture_enabled() -> i64
+  eff [pure]
+{
+  return 1;
+}
+
+pub fn pcm_capture_id() -> i64
+  eff [pure]
+{
+  return FEATURE_PCM_CAPTURE_ID;
+}

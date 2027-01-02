@@ -1,0 +1,7 @@
+mod app;
+
+/// Entry point for the Axiom application.
+fn main() -> i64 eff [io.write] {
+  print("Hello from Axiom v5.0.0!");
+  return 0;
+}

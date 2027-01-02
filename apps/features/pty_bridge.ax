@@ -1,0 +1,16 @@
+mod pty_bridge;
+
+/// Feature plugin for ax_term: Terminal & PTY Bridge.
+const FEATURE_PTY_BRIDGE_ID: i64 = 208;
+
+pub fn pty_bridge_enabled() -> i64
+  eff [pure]
+{
+  return 1;
+}
+
+pub fn pty_bridge_id() -> i64
+  eff [pure]
+{
+  return FEATURE_PTY_BRIDGE_ID;
+}

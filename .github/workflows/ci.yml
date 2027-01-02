@@ -197,6 +197,73 @@ jobs:
           assert clib.ax_max2(12, 55) == 55 and clib.ax_max2(99, 17) == 99
           assert clib.ax_mix(10, 20, 5) == ((10 + 20) * 5) % 97
           print("libcustom_a64.so native ARM64 custom library PASSED!")
+          # 5. Folder double-tap regression on real ARM64 silicon (valid, empty, unreadable chmod-000 dirs)
+          import os, shutil, stat, tempfile
+          base = tempfile.mkdtemp(prefix="axfm_a64_dt_")
+          unr = None
+          try:
+              # Valid non-empty subdir as row 0 (W=1080, H=2400, scale=3: row0 y=480, BACK x=348 y=84)
+              r_v = os.path.join(base, "rv")
+              os.makedirs(os.path.join(r_v, "sub"))
+              open(os.path.join(r_v, "sub", "hello.txt"), "w").write("arm64 subdir ok\n")
+              pv = subprocess.run(["./artifacts/axfm_a64", "--fb", "1080", "2400", "--root", r_v],
+                                  input=b"T 200 480\nT 200 480\nT 348 84\nQ\n",
+                                  capture_output=True, timeout=30)
+              assert pv.returncode == 0, f"ARM64 valid subdir double-tap crashed: rc={pv.returncode}"
+              assert len(pv.stdout) == 4 * sz, f"got {len(pv.stdout)}, want {4 * sz}"
+              # Empty subdir as row 0
+              r_e = os.path.join(base, "re")
+              os.makedirs(os.path.join(r_e, "empty_dir"))
+              pe = subprocess.run(["./artifacts/axfm_a64", "--fb", "1080", "2400", "--root", r_e],
+                                  input=b"T 200 480\nT 200 480\nT 348 84\nQ\n",
+                                  capture_output=True, timeout=30)
+              assert pe.returncode == 0, f"ARM64 empty subdir double-tap crashed: rc={pe.returncode}"
+              assert len(pe.stdout) == 4 * sz
+              # Unreadable subdir (chmod 000) as row 0 — must NOT SIGSEGV (exit 139)
+              r_u = os.path.join(base, "ru")
+              unr = os.path.join(r_u, "no_perm")
+              os.makedirs(unr)
+              os.chmod(unr, 0)
+              pu = subprocess.run(["./artifacts/axfm_a64", "--fb", "1080", "2400", "--root", r_u],
+                                  input=b"T 200 480\nT 200 480\nT 348 84\nQ\n",
+                                  capture_output=True, timeout=30)
+              assert pu.returncode == 0, f"ARM64 unreadable subdir double-tap crashed: rc={pu.returncode}"
+              assert len(pu.stdout) == 4 * sz
+              # Same double-tap check directly inside libaxfm.so ET_DYN!
+              assert lib.ax_fb_init(1080, 2400, r_v.encode()) == 0
+              assert lib.ax_fb_render(buf, stride) == 1
+              assert lib.ax_fb_touch(0, 200, 480) == 0
+              assert lib.ax_fb_touch(0, 200, 480) == 0
+              assert lib.ax_fb_render(buf, stride) == 1
+              assert lib.ax_fb_init(1080, 2400, r_u.encode()) == 0
+              assert lib.ax_fb_render(buf, stride) == 1
+              assert lib.ax_fb_touch(0, 200, 480) == 0
+              assert lib.ax_fb_touch(0, 200, 480) == 0
+              assert lib.ax_fb_render(buf, stride) == 1
+              print("ARM64 folder double-tap regression (standalone + libaxfm.so) PASSED!")
+          finally:
+              if unr and os.path.exists(unr):
+                  os.chmod(unr, stat.S_IRWXU)
+              shutil.rmtree(base, ignore_errors=True)
+          # 6. Execute ALL 15 Android ARM64 ET_DYN app libraries natively!
+          suite = [
+              ("ax_calendar", 100), ("ax_calls_mgr", 101), ("ax_call_client", 102), ("ax_browser", 103),
+              ("ax_notes", 200), ("ax_calc", 201), ("ax_clock", 202), ("ax_tasks", 203),
+              ("ax_contacts", 204), ("ax_messages", 205), ("ax_recorder", 206), ("ax_gallery", 207),
+              ("ax_term", 208), ("ax_vault", 209), ("ax_qr", 210),
+          ]
+          for app, fid in suite:
+              p = f"./apps/dist/lib{app}_a64.so"
+              os.chmod(p, 0o755)
+              al = ctypes.CDLL(p)
+              fv = getattr(al, f"{app}_version"); fv.restype = ctypes.c_int64
+              ff = getattr(al, f"{app}_feature_id"); ff.restype = ctypes.c_int64
+              fd = getattr(al, f"{app}_dispatch"); fd.argtypes = [ctypes.c_int64, ctypes.c_int64]; fd.restype = ctypes.c_int64
+              fs = getattr(al, f"{app}_scale"); fs.argtypes = [ctypes.c_int64]; fs.restype = ctypes.c_int64
+              assert fv() == 1 and ff() == fid
+              assert fd(1, 41) == 42 and fd(2, 21) == 42
+              assert fs(480) == 1 and fs(720) == 2 and fs(1080) == 3 and fs(1440) == 3
+          print("All 15/15 Android ARM64 ET_DYN app libraries executed natively!")
           PY
           echo "Native ARM64 silicon execution completed with zero QEMU!"
 

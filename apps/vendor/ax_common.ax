@@ -1,0 +1,28 @@
+mod ax_common;
+
+/// Shared helpers vendored across the Axiom Android App Suite.
+const AX_COMMON_VERSION: i64 = 1;
+
+pub fn ax_common_version() -> i64
+  eff [pure]
+{
+  return AX_COMMON_VERSION;
+}
+
+pub fn ax_common_clamp(v: i64, lo: i64, hi: i64) -> i64
+  eff [pure]
+{
+  if v < lo {
+    return lo;
+  }
+  if v > hi {
+    return hi;
+  }
+  return v;
+}
+
+pub fn ax_common_scale(width: i64) -> i64
+  eff [pure]
+{
+  return ax_common_clamp(width / 360, 1, 3);
+}

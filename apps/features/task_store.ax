@@ -1,0 +1,16 @@
+mod task_store;
+
+/// Feature plugin for ax_tasks: Tasks & Reminders.
+const FEATURE_TASK_STORE_ID: i64 = 203;
+
+pub fn task_store_enabled() -> i64
+  eff [pure]
+{
+  return 1;
+}
+
+pub fn task_store_id() -> i64
+  eff [pure]
+{
+  return FEATURE_TASK_STORE_ID;
+}

@@ -1,0 +1,3 @@
+# Axiom content-addressed lockfile (FNV-1a 64-bit)
+lock_version = 1
+content_fnv64 = "0x690c33932c0fe2db"

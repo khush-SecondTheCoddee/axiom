@@ -1,0 +1,16 @@
+mod thumb_cache;
+
+/// Feature plugin for ax_gallery: Media Gallery & Thumbs.
+const FEATURE_THUMB_CACHE_ID: i64 = 207;
+
+pub fn thumb_cache_enabled() -> i64
+  eff [pure]
+{
+  return 1;
+}
+
+pub fn thumb_cache_id() -> i64
+  eff [pure]
+{
+  return FEATURE_THUMB_CACHE_ID;
+}

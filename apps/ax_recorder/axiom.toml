@@ -1,0 +1,10 @@
+[package]
+name = "ax_recorder"
+version = "0.1.0"
+kind = "lib"
+entry = "lib.ax"
+
+[dependencies]
+
+[features]
+default = []

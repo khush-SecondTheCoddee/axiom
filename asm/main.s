@@ -45,6 +45,7 @@ cmd_ver_short:  .asciz "-V"
 cmd_help:       .asciz "help"
 cmd_help_flag:  .asciz "--help"
 flag_json:      .asciz "--json"
+flag_strict:    .asciz "--strict"
 flag_out:       .asciz "-o"
 flag_codeinfo:  .asciz "--codeinfo"
 flag_target:    .asciz "--target"
@@ -548,12 +549,28 @@ append_check_json:
     jl   .do_usage
     mov  r14, qword ptr [r13 + 16]  # file path
     xor  r15, r15                   # as_json
-    cmp  r12, 4
-    jl   .ck_read
-    mov  rdi, qword ptr [r13 + 24]
+    xor  rbp, rbp                   # strict_mode
+    mov  rbx, 3
+.ck_args:
+    cmp  rbx, r12
+    jge  .ck_read
+    mov  rdi, qword ptr [r13 + rbx*8]
     lea  rsi, [flag_json]
     call str_eq
-    mov  r15, rax
+    test rax, rax
+    jz   .ck_try_st
+    mov  r15, 1
+    jmp  .ck_anext
+.ck_try_st:
+    mov  rdi, qword ptr [r13 + rbx*8]
+    lea  rsi, [flag_strict]
+    call str_eq
+    test rax, rax
+    jz   .ck_anext
+    mov  rbp, 1
+.ck_anext:
+    inc  rbx
+    jmp  .ck_args
 .ck_read:
     mov  rdi, r14
     lea  rsi, [SRC_BUF]
@@ -793,7 +810,12 @@ append_check_json:
     call print_cstr
 .ck_exit:
     cmp  qword ptr [ERR_COUNT], 0
+    jne  .ck_fail
+    test rbp, rbp
+    jz   .exit_0
+    cmp  qword ptr [WARN_COUNT], 0
     je   .exit_0
+.ck_fail:
     mov  rdi, 1
     call sys_exit_code
 .exit_0:

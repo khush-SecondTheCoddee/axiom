@@ -1,0 +1,16 @@
+mod encrypted_kv;
+
+/// Feature plugin for ax_vault: Encrypted Key-Value Vault.
+const FEATURE_ENCRYPTED_KV_ID: i64 = 209;
+
+pub fn encrypted_kv_enabled() -> i64
+  eff [pure]
+{
+  return 1;
+}
+
+pub fn encrypted_kv_id() -> i64
+  eff [pure]
+{
+  return FEATURE_ENCRYPTED_KV_ID;
+}

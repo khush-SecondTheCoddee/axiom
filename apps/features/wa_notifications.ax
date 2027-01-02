@@ -1,0 +1,16 @@
+mod wa_notifications;
+
+/// Feature plugin for ax_calls_mgr: Calls & Notification Manager.
+const FEATURE_WA_NOTIFICATIONS_ID: i64 = 101;
+
+pub fn wa_notifications_enabled() -> i64
+  eff [pure]
+{
+  return 1;
+}
+
+pub fn wa_notifications_id() -> i64
+  eff [pure]
+{
+  return FEATURE_WA_NOTIFICATIONS_ID;
+}

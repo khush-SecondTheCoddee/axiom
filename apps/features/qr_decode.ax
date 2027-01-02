@@ -1,0 +1,16 @@
+mod qr_decode;
+
+/// Feature plugin for ax_qr: QR Code Scanner & Decoder.
+const FEATURE_QR_DECODE_ID: i64 = 210;
+
+pub fn qr_decode_enabled() -> i64
+  eff [pure]
+{
+  return 1;
+}
+
+pub fn qr_decode_id() -> i64
+  eff [pure]
+{
+  return FEATURE_QR_DECODE_ID;
+}

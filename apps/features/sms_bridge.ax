@@ -1,0 +1,16 @@
+mod sms_bridge;
+
+/// Feature plugin for ax_messages: Messages & SMS Bridge.
+const FEATURE_SMS_BRIDGE_ID: i64 = 205;
+
+pub fn sms_bridge_enabled() -> i64
+  eff [pure]
+{
+  return 1;
+}
+
+pub fn sms_bridge_id() -> i64
+  eff [pure]
+{
+  return FEATURE_SMS_BRIDGE_ID;
+}

@@ -1,0 +1,16 @@
+mod math_expr;
+
+/// Feature plugin for ax_calc: Scientific Calculator.
+const FEATURE_MATH_EXPR_ID: i64 = 201;
+
+pub fn math_expr_enabled() -> i64
+  eff [pure]
+{
+  return 1;
+}
+
+pub fn math_expr_id() -> i64
+  eff [pure]
+{
+  return FEATURE_MATH_EXPR_ID;
+}

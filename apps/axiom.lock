@@ -1,0 +1,8 @@
+# Axiom content-addressed lockfile (FNV-1a 64-bit)
+lock_version = 1
+manifest_fnv64 = "0x553ef7d8b9ed4675"
+
+[[dependency]]
+name = "ax_common"
+path = "vendor/ax_common.ax"
+fnv64 = "0x2e235106edc7025f"

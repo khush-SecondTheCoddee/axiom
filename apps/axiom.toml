@@ -1,0 +1,14 @@
+[package]
+name = "axiom-app"
+version = "0.1.0"
+edition = "2027"
+entry = "main.ax"
+
+[capabilities]
+allow = ["io.write"]
+
+[security]
+fail_on_error = true
+
+[dependencies]
+ax_common = { path = "vendor/ax_common.ax" }

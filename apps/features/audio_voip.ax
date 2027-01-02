@@ -1,0 +1,16 @@
+mod audio_voip;
+
+/// Feature plugin for ax_call_client: VoIP Audio Call Client.
+const FEATURE_AUDIO_VOIP_ID: i64 = 102;
+
+pub fn audio_voip_enabled() -> i64
+  eff [pure]
+{
+  return 1;
+}
+
+pub fn audio_voip_id() -> i64
+  eff [pure]
+{
+  return FEATURE_AUDIO_VOIP_ID;
+}

@@ -44,6 +44,9 @@
 .equ AT_FDCWD,        -100
 .equ O_RDONLY,        0
 .equ O_DIRECTORY,     0x4000     // ARM64 Linux O_DIRECTORY = 040000 (octal) = 0x4000 (x86-64 is 0x10000)
+.equ O_NOFOLLOW,      0x8000     // ARM64 Linux O_NOFOLLOW  = 0100000 (octal)
+.equ O_DIRECT,        0x10000    // ARM64 Linux O_DIRECT    = 0200000 (octal)
+.equ O_LARGEFILE,     0x20000    // ARM64 Linux O_LARGEFILE = 0400000 (octal)
 .equ DT_DIR,          4
 .equ DT_REG,          8
 
@@ -126,6 +129,7 @@
 .equ ST_ENTRIES,      0x2640     // 128 * 64 = 8192B
 .equ ST_STAT_BUF,     0x4640     // 144B
 .equ ST_SAN_BUF,      0x46D0     // 640B
+.equ ST_PREV_CWD,     0x4950     // 512B (saved cwd for rollback on EACCES/ENOENT)
 
 // Dirty flags
 .equ DF_FULL,         1
@@ -661,7 +665,15 @@ ax_fb_touch_impl:
 .tc_act_back:
     bl   ap_go_parent_dir
     bl   ap_scan_dir
+    cmp  w0, #0
+    b.ge .tc_back_ok
+    add  x0, x29, #ST_CWD
+    LEA_ST x1, ST_PREV_CWD
+    bl   ap_cstr_copy
+    b    .tc_back_dr
+.tc_back_ok:
     bl   ap_load_selected_preview
+.tc_back_dr:
     mov  w0, #DF_FULL
     bl   ap_mark_dirty
     b    .tc_ret_ok
@@ -701,6 +713,7 @@ ax_fb_touch_impl:
     ldr  w6, [x29, #LY_LIST_Y]
     ldr  w7, [x29, #LY_VIS_ROWS]
     ldr  w8, [x29, #LY_ROW_H]
+    cbz  w8, .tc_ret_ok
     mul  w9, w7, w8
     add  w9, w6, w9
     cmp  w20, w6
@@ -711,9 +724,16 @@ ax_fb_touch_impl:
     sub  w10, w20, w6
     udiv w10, w10, w8               // visible row
     ldr  w11, [x29, #ST_SCROLL]
+    cmp  w11, #0
+    b.lt .tc_ret_ok
     add  w10, w10, w11              // absolute entry idx
+    cmp  w10, #0
+    b.lt .tc_ret_ok
+    cmp  w10, #MAX_ENTRIES
+    b.ge .tc_ret_ok
     ldr  w12, [x29, #ST_CNT]
-    cbz  w12, .tc_ret_ok
+    cmp  w12, #0
+    b.le .tc_ret_ok
     cmp  w10, w12
     b.ge .tc_ret_ok
 
@@ -721,16 +741,15 @@ ax_fb_touch_impl:
     cmp  w10, w13
     b.ne .tc_select_new
 
-    // Re-tapping an already-selected directory navigates into it!
+    // Re-tapping an already-selected directory navigates into it safely!
     LEA_ST x0, ST_ENTRIES
     mov  w1, #ENTRY_SZ
     umaddl x0, w10, w1, x0
     ldrb w2, [x0, #56]              // d_type
     cmp  w2, #DT_DIR
     b.ne .tc_ret_ok
+    mov  w0, w10                    // pass entry index explicitly in w0
     bl   ap_enter_dir
-    bl   ap_scan_dir
-    bl   ap_load_selected_preview
     mov  w0, #DF_FULL
     bl   ap_mark_dirty
     b    .tc_ret_ok
@@ -1810,12 +1829,8 @@ ap_scan_dir:
     stp  x21, x22, [sp, #16]
     stp  x23, x24, [sp, #32]
 
-    str  wzr, [x29, #ST_CNT]
-    str  wzr, [x29, #ST_SEL]
-    str  wzr, [x29, #ST_SEL_PREV]
-    str  wzr, [x29, #ST_SCROLL]
-
-    // openat(AT_FDCWD, cwd, O_RDONLY | O_DIRECTORY, 0)
+    // openat(AT_FDCWD, cwd, O_RDONLY | O_DIRECTORY /* 0x4000 */, 0)
+    // Do NOT clear existing entries or call getdents64/close if openat fails!
     mov  x0, #AT_FDCWD
     add  x1, x29, #ST_CWD
     mov  x2, #O_DIRECTORY
@@ -1823,8 +1838,14 @@ ap_scan_dir:
     mov  x8, #SYS_OPENAT
     svc  #0
     cmp  x0, #0
-    b.lt .sd_done
+    b.lt .sd_open_err
     mov  x21, x0                    // dirfd
+
+    // Open succeeded — reset listing before scanning
+    str  wzr, [x29, #ST_CNT]
+    str  wzr, [x29, #ST_SEL]
+    str  wzr, [x29, #ST_SEL_PREV]
+    str  wzr, [x29, #ST_SCROLL]
 
 .sd_read_loop:
     mov  x0, x21
@@ -1833,21 +1854,38 @@ ap_scan_dir:
     mov  x8, #SYS_GETDENTS64
     svc  #0
     cmp  x0, #0
-    b.le .sd_close
-    mov  x22, x0                    // bytes read
+    b.le .sd_close                  // nread <= 0 (EOF or error)
+    cmp  x0, #4096
+    b.le .sd_nr_ok
+    mov  x0, #4096
+.sd_nr_ok:
+    mov  x22, x0                    // bytes read (clamped 1..4096)
     mov  x23, #0                    // pos
 .sd_ent:
     cmp  x23, x22
     b.ge .sd_read_loop
+    // Guard remaining header bytes >= 19
+    sub  x9, x22, x23
+    cmp  x9, #19
+    b.lt .sd_close
     ldr  w5, [x29, #ST_CNT]
     cmp  w5, #MAX_ENTRIES
     b.ge .sd_close
     add  x24, x29, #ST_DENTS
     add  x24, x24, x23              // dirent64*
     ldrh w6, [x24, #16]             // d_reclen
-    cbz  w6, .sd_close
+    // Guard d_reclen == 0, < 19, or past nread
+    cmp  w6, #19
+    b.lt .sd_close
+    cmp  x6, x9
+    b.gt .sd_close
     ldrb w7, [x24, #18]             // d_type
     add  x8, x24, #19               // d_name
+    sub  w14, w6, #19               // max name bytes inside dirent record
+    cmp  w14, #46
+    b.le .sd_nm_cap
+    mov  w14, #46
+.sd_nm_cap:
 
     // Skip "." and ".."
     ldrb w9, [x8]
@@ -1861,14 +1899,14 @@ ap_scan_dir:
     cbz  w9, .sd_next
 
 .sd_store:
-    // Destination entry slot
+    // Destination entry slot (bounds guaranteed: 0 <= w5 < MAX_ENTRIES)
     LEA_ST x0, ST_ENTRIES
     mov  w1, #ENTRY_SZ
     umaddl x0, w5, w1, x0
-    // Copy up to 46 chars of name
+    // Copy up to min(46, d_reclen - 19) bytes and NUL-terminate
     mov  w10, #0
 .sd_cp:
-    cmp  w10, #46
+    cmp  w10, w14
     b.ge .sd_cpd
     ldrb w11, [x8, x10]
     cbz  w11, .sd_cpd
@@ -1880,10 +1918,10 @@ ap_scan_dir:
     strb w7, [x0, #56]              // d_type
     str  xzr, [x0, #48]             // size = 0
 
-    // Query real file size via SYS_NEWFSTATAT=79 (relative to dirfd!)
+    // Query real file size via SYS_NEWFSTATAT=79 (relative to dirfd, using NUL-terminated copy x0!)
     stp  x0, x6, [sp, #-16]!
+    mov  x1, x0                     // entry name (guaranteed NUL-terminated!)
     mov  x0, x21                    // dirfd
-    mov  x1, x8                     // entry name
     LEA_ST x2, ST_STAT_BUF
     mov  x3, #0
     mov  x8, #SYS_NEWFSTATAT
@@ -1893,9 +1931,9 @@ ap_scan_dir:
     cmp  x9, #0
     b.ne .sd_inc
     LEA_ST x13, ST_STAT_BUF
-    ldr  x10, [x13, #48]                  // st_size (AArch64 offset 48)
+    ldr  x10, [x13, #48]            // st_size (AArch64 offset 48)
     str  x10, [x0, #48]
-    ldr  w11, [x13, #16]                  // st_mode (AArch64 offset 16)
+    ldr  w11, [x13, #16]            // st_mode (AArch64 offset 16)
     // Infer DT_DIR if d_type was DT_UNKNOWN (0)
     and  w11, w11, #0xf000
     cmp  w11, #0x4000
@@ -1904,6 +1942,8 @@ ap_scan_dir:
     strb w12, [x0, #56]
 .sd_inc:
     ldr  w5, [x29, #ST_CNT]
+    cmp  w5, #MAX_ENTRIES
+    b.ge .sd_close
     add  w5, w5, #1
     str  w5, [x29, #ST_CNT]
 .sd_next:
@@ -1914,6 +1954,10 @@ ap_scan_dir:
     mov  x0, x21
     mov  x8, #SYS_CLOSE
     svc  #0
+    mov  w0, #0                     // success
+    b    .sd_done
+.sd_open_err:
+    mov  w0, #-1                    // caller keeps/restores previous cwd
 .sd_done:
     ldp  x23, x24, [sp, #32]
     ldp  x21, x22, [sp, #16]
@@ -1928,8 +1972,13 @@ ap_load_selected_preview:
     str  wzr, [x29, #ST_SEL_IS_DIR]
 
     ldr  w0, [x29, #ST_CNT]
-    cbz  w0, .lp_done
+    cmp  w0, #0
+    b.le .lp_done
     ldr  w1, [x29, #ST_SEL]
+    cmp  w1, #0
+    b.lt .lp_done
+    cmp  w1, #MAX_ENTRIES
+    b.ge .lp_done
     cmp  w1, w0
     b.ge .lp_done
 
@@ -1946,16 +1995,13 @@ ap_load_selected_preview:
     b    .lp_done
 
 .lp_file:
-    // Build full path cwd + "/" + name into ST_SEL_PATH
-    LEA_ST x0, ST_SAN_BUF
-    add  x1, x29, #ST_CWD
-    bl   ap_cstr_copy
-    LEA_ST x0, ST_SAN_BUF
-    adr  x1, str_slash
-    bl   ap_cstr_cat
-    LEA_ST x0, ST_SAN_BUF
+    // Safe bounded path join: cwd + "/" + name -> ST_SAN_BUF (max 500 bytes)
+    add  x0, x29, #ST_CWD
     mov  x1, x21
-    bl   ap_cstr_cat
+    LEA_ST x2, ST_SAN_BUF
+    bl   ap_safe_path_join
+    cmp  w0, #0
+    b.lt .lp_done
     // Enforce sanitize_path (AX053)
     LEA_ST x0, ST_SAN_BUF
     add  x1, x29, #ST_SEL_PATH
@@ -1982,6 +2028,10 @@ ap_load_selected_preview:
     svc  #0
     cmp  x0, #0
     b.le .lp_cls
+    cmp  x0, #4096
+    b.le .lp_sv
+    mov  x0, #4096
+.lp_sv:
     str  w0, [x29, #ST_PREV_LEN]
 .lp_cls:
     mov  x0, x22
@@ -1992,33 +2042,121 @@ ap_load_selected_preview:
     ldp  x29, x30, [sp], #32
     ret
 
-// Enter directory at entry index w10 (already verified DT_DIR)
+// Safe path join: x0=cwd, x1=name, x2=dst (max 500 bytes + NUL) -> w0 (0=ok, -1=overflow)
+ap_safe_path_join:
+    mov  w3, #0                     // dst idx
+    mov  w4, #0                     // last char written
+.pj_c:
+    ldrb w5, [x0], #1
+    cbz  w5, .pj_sl
+    cmp  w3, #500
+    b.ge .pj_ovf
+    strb w5, [x2, x3]
+    mov  w4, w5
+    add  w3, w3, #1
+    b    .pj_c
+.pj_sl:
+    cmp  w3, #0
+    b.eq .pj_nm
+    cmp  w4, #'/'
+    b.eq .pj_nm
+    cmp  w3, #500
+    b.ge .pj_ovf
+    mov  w5, #'/'
+    strb w5, [x2, x3]
+    add  w3, w3, #1
+.pj_nm:
+    ldrb w5, [x1], #1
+    cbz  w5, .pj_end
+    cmp  w3, #500
+    b.ge .pj_ovf
+    strb w5, [x2, x3]
+    add  w3, w3, #1
+    b    .pj_nm
+.pj_end:
+    strb wzr, [x2, x3]
+    mov  w0, #0
+    ret
+.pj_ovf:
+    strb wzr, [x2]
+    mov  w0, #-1
+    ret
+
+// Enter directory at entry index w0 safely (fixes x2 clobber NULL deref!)
+// Saves previous cwd -> rolls back cleanly on overflow, traversal, or openat failure.
 ap_enter_dir:
-    stp  x29, x30, [sp, #-16]!
-    LEA_ST x2, ST_ENTRIES
-    mov  w3, #ENTRY_SZ
-    umaddl x2, w10, w3, x2
-    LEA_ST x0, ST_SAN_BUF
+    stp  x29, x30, [sp, #-32]!
+    stp  x21, x22, [sp, #16]
+
+    // 1. Bounds-check entry index
+    cmp  w0, #0
+    b.lt .ed_fail
+    cmp  w0, #MAX_ENTRIES
+    b.ge .ed_fail
+    ldr  w1, [x29, #ST_CNT]
+    cmp  w0, w1
+    b.ge .ed_fail
+
+    // Save entry pointer in callee-saved x21 (never x2!)
+    LEA_ST x21, ST_ENTRIES
+    mov  w2, #ENTRY_SZ
+    umaddl x21, w0, w2, x21
+    ldrb w3, [x21, #56]
+    cmp  w3, #DT_DIR
+    b.ne .ed_fail
+
+    // 2. Save previous cwd into ST_PREV_CWD
+    LEA_ST x0, ST_PREV_CWD
     add  x1, x29, #ST_CWD
     bl   ap_cstr_copy
-    LEA_ST x0, ST_SAN_BUF
-    adr  x1, str_slash
-    bl   ap_cstr_cat
-    LEA_ST x0, ST_SAN_BUF
-    mov  x1, x2
-    bl   ap_cstr_cat
+
+    // 3. Safe bounded path join: ST_CWD + "/" + entry.name -> ST_SAN_BUF
+    add  x0, x29, #ST_CWD
+    mov  x1, x21
+    LEA_ST x2, ST_SAN_BUF
+    bl   ap_safe_path_join
+    cmp  w0, #0
+    b.lt .ed_rollback
+
+    // 4. Sanitize joined path (AX053) -> ST_CWD
     LEA_ST x0, ST_SAN_BUF
     add  x1, x29, #ST_CWD
     bl   ap_sanitize_path
-    ldp  x29, x30, [sp], #16
+    cmp  w0, #0
+    b.lt .ed_rollback
+
+    // 5. Open & scan target directory; rollback cwd if openat(O_DIRECTORY=0x4000) fails!
+    bl   ap_scan_dir
+    cmp  w0, #0
+    b.lt .ed_rollback
+    bl   ap_load_selected_preview
+    mov  w0, #0
+    b    .ed_done
+
+.ed_rollback:
+    add  x0, x29, #ST_CWD
+    LEA_ST x1, ST_PREV_CWD
+    bl   ap_cstr_copy
+.ed_fail:
+    mov  w0, #-1
+.ed_done:
+    ldp  x21, x22, [sp, #16]
+    ldp  x29, x30, [sp], #32
     ret
 
-// Navigate to parent directory cleanly (stays at "/" or ".")
+// Navigate to parent directory cleanly (stays at "/" and preserves cwd on error)
 ap_go_parent_dir:
+    stp  x29, x30, [sp, #-16]!
+    LEA_ST x0, ST_PREV_CWD
+    add  x1, x29, #ST_CWD
+    bl   ap_cstr_copy
+
     add  x0, x29, #ST_CWD
     mov  w1, #0
     mov  w2, #-1                    // last slash idx
 .gp_l:
+    cmp  w1, #500
+    b.ge .gp_e
     ldrb w3, [x0, x1]
     cbz  w3, .gp_e
     cmp  w3, #'/'
@@ -2032,16 +2170,19 @@ ap_go_parent_dir:
     b.lt .gp_root
     cbz  w2, .gp_sl
     strb wzr, [x0, w2, sxtw]
+    ldp  x29, x30, [sp], #16
     ret
 .gp_sl:
     mov  w3, #'/'
     strb w3, [x0]
     strb wzr, [x0, #1]
+    ldp  x29, x30, [sp], #16
     ret
 .gp_root:
     mov  w3, #'/'
     strb w3, [x0]
     strb wzr, [x0, #1]
+    ldp  x29, x30, [sp], #16
     ret
 
 // ==================================================================

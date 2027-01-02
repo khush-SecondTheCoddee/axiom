@@ -1,0 +1,16 @@
+mod calendar_sync;
+
+/// Feature plugin for ax_calendar: Calendar & Event Scheduler.
+const FEATURE_CALENDAR_SYNC_ID: i64 = 100;
+
+pub fn calendar_sync_enabled() -> i64
+  eff [pure]
+{
+  return 1;
+}
+
+pub fn calendar_sync_id() -> i64
+  eff [pure]
+{
+  return FEATURE_CALENDAR_SYNC_ID;
+}

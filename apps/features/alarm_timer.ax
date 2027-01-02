@@ -1,0 +1,16 @@
+mod alarm_timer;
+
+/// Feature plugin for ax_clock: World Clock & Alarms.
+const FEATURE_ALARM_TIMER_ID: i64 = 202;
+
+pub fn alarm_timer_enabled() -> i64
+  eff [pure]
+{
+  return 1;
+}
+
+pub fn alarm_timer_id() -> i64
+  eff [pure]
+{
+  return FEATURE_ALARM_TIMER_ID;
+}

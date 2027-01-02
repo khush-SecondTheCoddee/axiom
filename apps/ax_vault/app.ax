@@ -1,0 +1,6 @@
+mod ax_vault_app;
+use ax_common;
+use encrypted_kv;
+fn main() -> i64 eff [pure] {
+  return ax_common_scale(1080) + encrypted_kv_enabled();
+}

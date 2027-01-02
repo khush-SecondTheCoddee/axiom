@@ -1,0 +1,16 @@
+mod http_client;
+
+/// Feature plugin for ax_browser: Lightweight HTTP Browser.
+const FEATURE_HTTP_CLIENT_ID: i64 = 103;
+
+pub fn http_client_enabled() -> i64
+  eff [pure]
+{
+  return 1;
+}
+
+pub fn http_client_id() -> i64
+  eff [pure]
+{
+  return FEATURE_HTTP_CLIENT_ID;
+}

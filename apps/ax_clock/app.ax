@@ -1,0 +1,6 @@
+mod ax_clock_app;
+use ax_common;
+use alarm_timer;
+fn main() -> i64 eff [pure] {
+  return ax_common_scale(1080) + alarm_timer_enabled();
+}

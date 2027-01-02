@@ -81,6 +81,7 @@
 .equ XS_LINE_BUF,     0x0500
 .equ XS_TMP_STR,      0x0580
 .equ XS_CMDLINE,      0x4980     # 1024B for /proc/self/cmdline
+.equ XS_PREV_CWD,     0x4E00     # 512B rollback buffer for failed openat
 .equ XS_DENTS,        0x0640
 .equ XS_PREV_BUF,     0x1640
 .equ XS_ENTRIES,      0x2640
@@ -446,7 +447,13 @@ rt_v8_axfm_pipe_start:
     cmp  r12d, ecx; jl .xt_chk_hex
     mov  eax, 216; imul eax, r15d; mov ecx, r14d; sub ecx, eax
     cmp  r12d, ecx; jg .xt_chk_hex
-    call .xp_go_parent; call .xp_scan_dir; call .xp_load_preview
+    lea  rdi, [rbx + XS_PREV_CWD]; lea rsi, [rbx + XS_CWD]; call .xp_cstr_copy
+    call .xp_go_parent
+    call .xp_scan_dir
+    test eax, eax; jns .xt_back_ok
+    lea  rdi, [rbx + XS_CWD]; lea rsi, [rbx + XS_PREV_CWD]; call .xp_cstr_copy
+.xt_back_ok:
+    call .xp_load_preview
     mov  edi, XDF_FULL; call .xp_mark_dirty
     xor  eax, eax; jmp .xt_ret
 
@@ -478,15 +485,23 @@ rt_v8_axfm_pipe_start:
     mov  eax, r13d; sub eax, dword ptr [rbx + XL_LIST_Y]
     xor  edx, edx; div dword ptr [rbx + XL_ROW_H]
     add  eax, dword ptr [rbx + XS_SCROLL]
+    test eax, eax; js .xt_done
     cmp  eax, dword ptr [rbx + XS_CNT]; jge .xt_done
+    cmp  eax, X_MAX_ENTRIES; jge .xt_done
     mov  ecx, dword ptr [rbx + XS_SEL]
     cmp  eax, ecx; jne .xt_sel_new
-    # Re-tap dir -> enter
+    # Re-tap dir -> enter (with rollback on overflow or failed openat)
     imul rdx, rax, X_ENTRY_SZ
     cmp  byte ptr [rbx + XS_ENTRIES + rdx + 56], X_DT_DIR
     jne  .xt_done
     mov  edi, eax
-    call .xp_enter_dir; call .xp_scan_dir; call .xp_load_preview
+    call .xp_enter_dir
+    test eax, eax; js .xt_done
+    call .xp_scan_dir
+    test eax, eax; jns .xt_enter_ok
+    lea  rdi, [rbx + XS_CWD]; lea rsi, [rbx + XS_PREV_CWD]; call .xp_cstr_copy
+.xt_enter_ok:
+    call .xp_load_preview
     mov  edi, XDF_FULL; call .xp_mark_dirty
     xor  eax, eax; jmp .xt_ret
 .xt_sel_new:
@@ -1054,31 +1069,37 @@ rt_v8_axfm_pipe_start:
 # Live Linux x86-64 filesystem scan
 .xp_scan_dir:
     push r12; push r13; push r14; push r15
-    mov dword ptr [rbx + XS_CNT], 0
-    mov dword ptr [rbx + XS_SEL], 0
-    mov dword ptr [rbx + XS_SEL_PREV], 0
-    mov dword ptr [rbx + XS_SCROLL], 0
     mov edi, X_AT_FDCWD
     lea rsi, [rbx + XS_CWD]
     mov edx, X_O_DIRECTORY
     xor r10d, r10d
     mov eax, 257                    # sys_openat
     syscall
-    test rax, rax; js .xsd_d
+    test rax, rax; js .xsd_fail
     mov r12, rax                    # dirfd
+    mov dword ptr [rbx + XS_CNT], 0
+    mov dword ptr [rbx + XS_SEL], 0
+    mov dword ptr [rbx + XS_SEL_PREV], 0
+    mov dword ptr [rbx + XS_SCROLL], 0
 .xsd_lp:
     mov rdi, r12; lea rsi, [rbx + XS_DENTS]; mov edx, 4096
     mov eax, 217                    # sys_getdents64
     syscall
     cmp rax, 0; jle .xsd_cl
+    cmp rax, 4096; jle .xsd_nrok
+    mov rax, 4096
+.xsd_nrok:
     mov r13, rax; xor r14, r14
 .xsd_e:
-    cmp r14, r13; jge .xsd_lp
+    mov rax, r13; sub rax, r14
+    cmp rax, 19; jl .xsd_lp
     mov eax, dword ptr [rbx + XS_CNT]
     cmp eax, X_MAX_ENTRIES; jge .xsd_cl
     lea r15, [rbx + XS_DENTS + r14]
     movzx ecx, word ptr [r15 + 16]  # d_reclen
-    test ecx, ecx; jz .xsd_cl
+    cmp ecx, 19; jl .xsd_cl
+    mov rax, r13; sub rax, r14
+    cmp rcx, rax; jg .xsd_cl
     push rcx
     movzx r8d, byte ptr [r15 + 18]  # d_type
     lea rsi, [r15 + 19]             # d_name
@@ -1090,9 +1111,13 @@ rt_v8_axfm_pipe_start:
     mov eax, dword ptr [rbx + XS_CNT]
     imul rdi, rax, X_ENTRY_SZ
     lea rdi, [rbx + XS_ENTRIES + rdi]
+    mov edx, ecx; sub edx, 19       # max bytes in record
+    cmp edx, 46; jle .xsd_maxok
+    mov edx, 46
+.xsd_maxok:
     xor ecx, ecx
 .xsd_cp:
-    cmp ecx, 46; jge .xsd_cpd
+    cmp ecx, edx; jge .xsd_cpd
     mov al, byte ptr [rsi + rcx]; test al, al; jz .xsd_cpd
     mov byte ptr [rdi + rcx], al; inc ecx; jmp .xsd_cp
 .xsd_cpd:
@@ -1100,6 +1125,7 @@ rt_v8_axfm_pipe_start:
     mov byte ptr [rdi + 56], r8b
     mov qword ptr [rdi + 48], 0
     push rdi
+    mov rsi, rdi                    # guaranteed NUL-terminated copy
     mov rdi, r12; lea rdx, [rbx + XS_STAT_BUF]; xor r10d, r10d
     mov eax, 262                    # sys_newfstatat
     syscall
@@ -1118,7 +1144,10 @@ rt_v8_axfm_pipe_start:
     add r14, rcx; jmp .xsd_e
 .xsd_cl:
     mov rdi, r12; mov eax, 3; syscall
-.xsd_d:
+    xor eax, eax
+    pop r15; pop r14; pop r13; pop r12; ret
+.xsd_fail:
+    mov eax, -1
     pop r15; pop r14; pop r13; pop r12; ret
 
 .xp_load_preview:
@@ -1126,18 +1155,19 @@ rt_v8_axfm_pipe_start:
     mov dword ptr [rbx + XS_PREV_LEN], 0
     mov qword ptr [rbx + XS_SEL_SIZE], 0
     mov dword ptr [rbx + XS_SEL_IS_DIR], 0
-    cmp dword ptr [rbx + XS_CNT], 0; je .xlp_d
+    cmp dword ptr [rbx + XS_CNT], 0; jle .xlp_d
     mov eax, dword ptr [rbx + XS_SEL]
+    test eax, eax; js .xlp_d
     cmp eax, dword ptr [rbx + XS_CNT]; jge .xlp_d
+    cmp eax, X_MAX_ENTRIES; jge .xlp_d
     imul rcx, rax, X_ENTRY_SZ
     lea r12, [rbx + XS_ENTRIES + rcx]
     mov rax, qword ptr [r12 + 48]; mov qword ptr [rbx + XS_SEL_SIZE], rax
     cmp byte ptr [r12 + 56], X_DT_DIR; jne .xlp_f
     mov dword ptr [rbx + XS_SEL_IS_DIR], 1; jmp .xlp_d
 .xlp_f:
-    lea rdi, [rbx + XS_SAN_BUF]; lea rsi, [rbx + XS_CWD]; call .xp_cstr_copy
-    lea rdi, [rbx + XS_SAN_BUF]; lea rsi, [rip + xstr_slash]; call .xp_cstr_cat
-    lea rdi, [rbx + XS_SAN_BUF]; mov rsi, r12; call .xp_cstr_cat
+    lea rdi, [rbx + XS_SAN_BUF]; lea rsi, [rbx + XS_CWD]; mov rdx, r12; call .xp_safe_join
+    test eax, eax; js .xlp_d
     lea rdi, [rbx + XS_SAN_BUF]; lea rsi, [rbx + XS_SEL_PATH]; call .xp_sanitize_path
     test eax, eax; js .xlp_d
     mov edi, X_AT_FDCWD; lea rsi, [rbx + XS_SEL_PATH]; xor edx, edx; xor r10d, r10d
@@ -1146,22 +1176,56 @@ rt_v8_axfm_pipe_start:
     mov r12, rax
     mov rdi, r12; lea rsi, [rbx + XS_PREV_BUF]; mov edx, 4096; xor eax, eax; syscall
     test rax, rax; jle .xlp_cl
+    cmp rax, 4096; jle .xlp_plok
+    mov rax, 4096
+.xlp_plok:
     mov dword ptr [rbx + XS_PREV_LEN], eax
 .xlp_cl:
     mov rdi, r12; mov eax, 3; syscall
 .xlp_d:
     pop r12; ret
 
+# Bounded path join: rdi=dst (512B), rsi=cwd, rdx=name -> eax (0=ok, -1=overflow)
+.xp_safe_join:
+    xor ecx, ecx
+.xsj_c:
+    mov al, byte ptr [rsi + rcx]
+    test al, al; jz .xsj_sl
+    cmp ecx, 500; jge .xsj_ovf
+    mov byte ptr [rdi + rcx], al; inc ecx; jmp .xsj_c
+.xsj_sl:
+    test ecx, ecx; jz .xsj_put_sl
+    cmp byte ptr [rdi + rcx - 1], '/'; je .xsj_nm
+.xsj_put_sl:
+    cmp ecx, 500; jge .xsj_ovf
+    mov byte ptr [rdi + rcx], '/'; inc ecx
+.xsj_nm:
+    xor r8d, r8d
+.xsj_nl:
+    mov al, byte ptr [rdx + r8]
+    test al, al; jz .xsj_end
+    cmp ecx, 500; jge .xsj_ovf
+    mov byte ptr [rdi + rcx], al; inc ecx; inc r8d; jmp .xsj_nl
+.xsj_end:
+    mov byte ptr [rdi + rcx], 0; xor eax, eax; ret
+.xsj_ovf:
+    mov byte ptr [rdi], 0; mov eax, -1; ret
+
 .xp_enter_dir:
+    test edi, edi; js .xed_err
+    cmp edi, dword ptr [rbx + XS_CNT]; jge .xed_err
+    cmp edi, X_MAX_ENTRIES; jge .xed_err
     imul rax, rdi, X_ENTRY_SZ
     lea r8, [rbx + XS_ENTRIES + rax]
     push r8
-    lea rdi, [rbx + XS_SAN_BUF]; lea rsi, [rbx + XS_CWD]; call .xp_cstr_copy
-    lea rdi, [rbx + XS_SAN_BUF]; lea rsi, [rip + xstr_slash]; call .xp_cstr_cat
-    pop rsi
-    lea rdi, [rbx + XS_SAN_BUF]; call .xp_cstr_cat
+    lea rdi, [rbx + XS_PREV_CWD]; lea rsi, [rbx + XS_CWD]; call .xp_cstr_copy
+    pop rdx
+    lea rdi, [rbx + XS_SAN_BUF]; lea rsi, [rbx + XS_CWD]; call .xp_safe_join
+    test eax, eax; js .xed_err
     lea rdi, [rbx + XS_SAN_BUF]; lea rsi, [rbx + XS_CWD]; call .xp_sanitize_path
     ret
+.xed_err:
+    mov eax, -1; ret
 
 .xp_go_parent:
     lea rdi, [rbx + XS_CWD]
