@@ -14,6 +14,8 @@ OUT_BUF:        .skip 262144        # 256 KiB output buffer (JSON / CODEINFO.md)
 OUT_LEN:        .skip 8
 TARGET_MODE:    .skip 8            # 0=x86_64, 1=arm64, 2=wasm, 3=macho, 4=pe
 DEBUG_FLAG:     .skip 8
+.global SHARED_FLAG
+SHARED_FLAG:    .skip 8            # 1 when --shared is passed (ARM64 ET_DYN .so)
 WAIT_STATUS:    .skip 8
 EXEC_ARGV:      .skip 16
 EXEC_ENVP:      .skip 8
@@ -43,6 +45,7 @@ flag_json:      .asciz "--json"
 flag_out:       .asciz "-o"
 flag_codeinfo:  .asciz "--codeinfo"
 flag_target:    .asciz "--target"
+flag_shared:    .asciz "--shared"
 flag_write:     .asciz "--write"
 flag_g:         .asciz "-g"
 flag_debug:     .asciz "--debug"
@@ -70,12 +73,14 @@ s_kw_test_spc:  .asciz "test \""
 s_kw_main_chk:  .asciz "fn main("
 msg_built1_mch: .asciz "Built structural macOS Mach-O 64 binary `"
 msg_built1_pe:  .asciz "Built structural Windows PE32+ binary `"
+msg_built1_so:  .asciz "Built ARM64 ET_DYN shared library `"
+msg_built1_sox: .asciz "Built x86-64 ET_DYN shared library `"
 msg_dbg_ok:     .asciz "Appended ELF64 symbols + DWARF v4 .debug_line (-g).\n"
 
 msg_usage:
     .ascii "Axiom v8.0.0 — Pure Assembly Machine-Language Compiler (Zero Rust, Zero C, Zero libc)\n\n"
     .ascii "USAGE:\n"
-    .ascii "  ./axiom build <file.ax> [-o out] [--target x86_64|arm64|wasm|macho|pe] [-g] [--codeinfo path]\n"
+    .ascii "  ./axiom build <file.ax> [-o out] [--target x86_64|arm64|wasm|macho|pe] [--shared] [-g] [--codeinfo path]\n"
     .ascii "  ./axiom build-obj <file.ax> [-o out.o]               Emit ELF64 ET_REL object (extern \"C\" FFI)\n"
     .ascii "  ./axiom run <file.ax>                                Compile & execute in one step (fork/execve)\n"
     .ascii "  ./axiom test <file.ax>                               Verify 120 checks + run test blocks\n"
@@ -1135,6 +1140,7 @@ append_check_json:
     jl   .do_usage
     mov  qword ptr [TARGET_MODE], 0
     mov  qword ptr [DEBUG_FLAG], 0
+    mov  qword ptr [SHARED_FLAG], 0
     mov  r14, qword ptr [r13 + 16]  # src_path
     lea  r15, [default_out]         # out_bin_path
     lea  rbp, [default_md]          # codeinfo_path
@@ -1173,9 +1179,17 @@ append_check_json:
     lea  rsi, [flag_debug]
     call str_eq
     test rax, rax
-    jz   .bld_try_tgt
+    jz   .bld_try_sh
 .bld_set_g:
     mov  qword ptr [DEBUG_FLAG], 1
+    jmp  .bld_next
+.bld_try_sh:
+    mov  rdi, qword ptr [r13 + rbx*8]
+    lea  rsi, [flag_shared]
+    call str_eq
+    test rax, rax
+    jz   .bld_try_tgt
+    mov  qword ptr [SHARED_FLAG], 1
     jmp  .bld_next
 .bld_try_tgt:
     mov  rdi, qword ptr [r13 + rbx*8]
@@ -1280,6 +1294,8 @@ append_check_json:
     je   .bld_emit_macho
     cmp  rax, 4
     je   .bld_emit_pe
+    cmp  qword ptr [SHARED_FLAG], 1
+    je   .bld_emit_x64_so
     call compile_ax_to_elf64
     test rax, rax
     js   .err_read
@@ -1287,6 +1303,10 @@ append_check_json:
     jne  .bld_emit_done
     mov  rdi, r15
     call append_debug_sections
+    jmp  .bld_emit_done
+.bld_emit_x64_so:
+    xor  rcx, rcx                   # arch = x86-64 (EM_X86_64=62)
+    call compile_ax_custom_so
     jmp  .bld_emit_done
 .bld_emit_a64:
     call compile_ax_to_arm64
@@ -1312,10 +1332,20 @@ append_check_json:
     je   .bld_msg_macho
     cmp  rax, 4
     je   .bld_msg_pe
+    cmp  qword ptr [SHARED_FLAG], 1
+    je   .bld_msg_sox
     lea  rdi, [msg_built1]
     jmp  .bld_msg_p
+.bld_msg_sox:
+    lea  rdi, [msg_built1_sox]
+    jmp  .bld_msg_p
 .bld_msg_a64:
+    cmp  qword ptr [SHARED_FLAG], 1
+    je   .bld_msg_so
     lea  rdi, [msg_built1_a64]
+    jmp  .bld_msg_p
+.bld_msg_so:
+    lea  rdi, [msg_built1_so]
     jmp  .bld_msg_p
 .bld_msg_wasm:
     lea  rdi, [msg_built1_wsm]

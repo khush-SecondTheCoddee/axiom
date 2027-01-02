@@ -23,13 +23,63 @@ pub struct Canvas {
   clip_depth: i64,
 }
 
-/// Allocates a zero-libc mmap-backed ARGB8888 framebuffer.
+/// Allocates a zero-libc mmap-backed ARGB8888 framebuffer (standalone --fb mode).
 pub fn canvas_create(width: i64, height: i64) -> Canvas
   eff [pure]
 {
   let bytes = width * height * 4;
   let ptr = arena_alloc(bytes);
   return Canvas { fb_ptr: ptr, width: width, height: height, stride: width * 4, clip_depth: 0 };
+}
+
+/// Wraps caller-owned ARGB8888 memory (e.g. AndroidBitmap_lockPixels or AHardwareBuffer_lock)
+/// with explicit row stride in bytes — zero mmap allocation, zero copies.
+pub fn canvas_from_raw(ptr: usize, width: i64, height: i64, stride_bytes: i64) -> Canvas
+  eff [pure]
+{
+  let mut eff_stride = stride_bytes;
+  if eff_stride < width * 4 {
+    eff_stride = width * 4;
+  }
+  return Canvas { fb_ptr: ptr, width: width, height: height, stride: eff_stride, clip_depth: 0 };
+}
+
+impl Canvas {
+  pub fn from_raw(ptr: usize, width: i64, height: i64, stride_bytes: i64) -> Canvas
+    eff [pure]
+  {
+    return canvas_from_raw(ptr, width, height, stride_bytes);
+  }
+}
+
+/// Computes DPI UI scale factor: clamp(width / 360, 1, 3).
+pub fn canvas_scale_for_width(width: i64) -> i64
+  eff [pure]
+{
+  let mut s = width / 360;
+  if s < 1 { s = 1; }
+  if s > 3 { s = 3; }
+  return s;
+}
+
+/// Returns byte offset of scanline y using explicit stride_bytes (never assumes width * 4).
+pub fn canvas_row_offset(c: Canvas, y: i64) -> i64
+  eff [pure]
+{
+  if y < 0 || y >= c.height {
+    return -1;
+  }
+  return y * c.stride;
+}
+
+/// Returns byte offset of pixel (x, y) using explicit stride_bytes, or -1 if out of bounds.
+pub fn canvas_pixel_offset(c: Canvas, x: i64, y: i64) -> i64
+  eff [pure]
+{
+  if x < 0 || x >= c.width || y < 0 || y >= c.height {
+    return -1;
+  }
+  return y * c.stride + x * 4;
 }
 
 /// Packs 8-bit ARGB channels into a 32-bit pixel word.
@@ -57,11 +107,44 @@ pub fn canvas_clip_check(x: i64, y: i64, cx0: i64, cy0: i64, cx1: i64, cy1: i64)
   return 0;
 }
 
-/// Computes width in pixels of monospace text using embedded 8x16 font.
+/// Computes clipped byte offset respecting Canvas.stride, or -1 if outside clip/bounds.
+pub fn canvas_clipped_offset(
+  c: Canvas, x: i64, y: i64, cx0: i64, cy0: i64, cx1: i64, cy1: i64
+) -> i64
+  eff [pure]
+{
+  if canvas_clip_check(x, y, cx0, cy0, cx1, cy1) == 0 {
+    return -1;
+  }
+  return canvas_pixel_offset(c, x, y);
+}
+
+/// Computes byte span for a clipped DirtyRect row blit respecting Canvas.stride.
+pub fn canvas_dirty_row_bytes(c: Canvas, x0: i64, x1: i64) -> i64
+  eff [pure]
+{
+  let mut lx0 = x0;
+  let mut lx1 = x1;
+  if lx0 < 0 { lx0 = 0; }
+  if lx1 > c.width { lx1 = c.width; }
+  if lx1 <= lx0 { return 0; }
+  return (lx1 - lx0) * 4;
+}
+
+/// Computes width in pixels of monospace text using embedded 8x16 font scaled by dpi_scale.
 pub fn text_measure_px(char_count: i64) -> i64
   eff [pure]
 {
   return char_count * FONT_W;
+}
+
+/// Computes DPI-scaled monospace text width in pixels (scale clamped >= 1).
+pub fn text_measure_scaled_px(char_count: i64, scale: i64) -> i64
+  eff [pure]
+{
+  let mut s = scale;
+  if s < 1 { s = 1; }
+  return char_count * FONT_W * s;
 }
 
 /// Runs native offscreen ARGB8888 mmap Canvas test (clip bounds, 50/50 alpha blend,

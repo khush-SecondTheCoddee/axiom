@@ -1,0 +1,50 @@
+mod custom_lib;
+
+/// Axiom v8.0.0 — Example Custom User Shared Library (ET_DYN `.so`)
+///
+/// Build for Linux x86-64 (callable from C / Python ctypes / Node / Rust):
+///   ./axiom build examples/custom_lib.ax --shared -o libcustom.so
+///
+/// Build for Android / Linux ARM64 (zero-libc, strict W^X, 0x10000 align):
+///   ./axiom build examples/custom_lib.ax --target arm64 --shared -o libcustom_a64.so
+const SCALE: i64 = 10;
+
+/// Adds two 64-bit integers.
+pub fn ax_add(a: i64, b: i64) -> i64
+  eff [pure]
+{
+  return a + b;
+}
+
+/// Computes (a * b) + c using a local binding.
+pub fn ax_mul_add(a: i64, b: i64, c: i64) -> i64
+  eff [pure]
+{
+  let prod = a * b;
+  return prod + c;
+}
+
+/// Computes x^2 * SCALE using a top-level constant.
+pub fn ax_scaled_sq(x: i64) -> i64
+  eff [pure]
+{
+  return x * x * SCALE;
+}
+
+/// Returns the maximum of two 64-bit integers.
+pub fn ax_max2(a: i64, b: i64) -> i64
+  eff [pure]
+{
+  if a >= b {
+    return a;
+  } else {
+    return b;
+  }
+}
+
+/// Computes safe positive modulo with parenthesized expression.
+pub fn ax_mix(a: i64, b: i64, c: i64) -> i64
+  eff [pure]
+{
+  return ((a + b) * c) % 97;
+}

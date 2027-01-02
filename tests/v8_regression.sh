@@ -141,9 +141,9 @@ else
   fail "Reference C stubs syntax check failed"
 fi
 
-# 8. Security gate (120 rules) on all std/ui*.ax + examples/axfm_gui.ax & strict W^X execution
+# 8. Security gate (120 rules) on all std/ui*.ax + std/fs.ax + examples/axfm_gui.ax & strict W^X execution
 ALL_OK=1
-for f in std/ui*.ax examples/axfm_gui.ax; do
+for f in std/ui*.ax std/fs.ax examples/axfm_gui.ax; do
   if ! ./axiom check "$f" --json | jq -e '.ok == true and .errors == 0' > /dev/null; then
     echo "    SECURITY GATE FAIL on $f"
     ALL_OK=0
@@ -159,7 +159,8 @@ assert len(b) > 4096, f"ARM64 binary too small: {len(b)} bytes (expected >4KB)"
 assert struct.unpack_from("<H", b, 18)[0] == 183, "not EM_AARCH64"
 assert struct.unpack_from("<I", b, 68)[0] == 5, "PT_LOAD not strict R E (W^X)"
 words = set(struct.unpack_from("<I", b, i)[0] for i in range(0x78, len(b) - 3, 4))
-for op in (0xd28007e8, 0xd2800808, 0xd2801ae8, 0xd2801bc8, 0xd2800ba8, 0xd4000001):
+# Verify real Linux AArch64 syscalls: openat(56), close(57), getdents64(61), read(63), write(64), newfstatat(79), munmap(215), mmap(222), exit(93)
+for op in (0xd2800708, 0xd2800728, 0xd28007a8, 0xd28007e8, 0xd2800808, 0xd28009e8, 0xd2801ae8, 0xd2801bc8, 0xd2800ba8, 0xd4000001):
     assert op in words, f"missing AArch64 opcode 0x{op:08x}"
 print(f"OK:{len(b)}")
 PY
@@ -167,19 +168,113 @@ PY
 LOAD_RWE=$(readelf -l "$TMP/axfm_gui" | grep -A1 "LOAD" | grep -c "R E" || true)
 PIPE_OK=$(python3 - "$TMP/axfm_gui" << 'PY'
 import subprocess, hashlib, struct, sys
+# Default 480x800 compatibility + tap/hex/theme
 r = subprocess.run([sys.argv[1]], input=b"T 100 240\nT 420 122\nT 360 28\nQ\n", capture_output=True, timeout=10)
 assert r.returncode == 0 and len(r.stdout) == 4 * 1536000
 frames = [r.stdout[i*1536000:(i+1)*1536000] for i in range(4)]
 assert len(set(hashlib.sha256(f).hexdigest() for f in frames)) == 4
 assert struct.unpack_from("<I", frames[0], (700*480+4)*4)[0] == 0xff0d1117
 assert struct.unpack_from("<I", frames[3], (700*480+4)*4)[0] == 0xfff6f8fa
+# Dynamic native resolution 1080x2400 + --root + drag M
+r2 = subprocess.run([sys.argv[1], "--fb", "1080", "2400", "--root", "."], input=b"T 200 600\nM 200 400\nU\nQ\n", capture_output=True, timeout=15)
+sz = 1080 * 2400 * 4
+assert r2.returncode == 0 and len(r2.stdout) == 3 * sz
 print("OK")
 PY
 )
 if [ "$ALL_OK" = "1" ] && [ "$PIPE_OK" = "OK" ] && [[ "$A64_OK" == OK:* ]] && [ "$LOAD_RWE" -ge 1 ]; then
-  ok "All 7 std/ui*.ax + axfm_gui.ax pass 120 checks, 4x1536000B pipe + touch + ARM64 ($A64_OK, real syscalls) + W^X"
+  ok "All 7 std/ui*.ax + std/fs.ax + axfm_gui.ax pass 120 checks, 480x800 & 1080x2400 live-FS + ARM64 ($A64_OK)"
 else
   fail "Security gate / axfm_gui.ax check failed (ALL_OK=$ALL_OK, PIPE_OK=$PIPE_OK, A64_OK=$A64_OK, LOAD_RWE=$LOAD_RWE)"
+fi
+
+# 9. ARM64 ET_DYN shared library (--target arm64 --shared): W^X, 0x10000 align, .dynsym & SysV .hash
+PATH=/nonexistent ./axiom build examples/axfm_gui.ax -o "$TMP/libaxfm.so" --target arm64 --shared --codeinfo "$TMP/so.md" > /dev/null
+SO_OK=$(python3 - "$TMP/libaxfm.so" << 'PY'
+import re, struct, subprocess, sys
+path = sys.argv[1]
+b = open(path, "rb").read()
+hdr = subprocess.check_output(["readelf", "-h", path], text=True)
+ph = subprocess.check_output(["readelf", "-lW", path], text=True)
+ds = subprocess.check_output(["readelf", "--dyn-syms", path], text=True)
+assert "DYN (Shared object file)" in hdr, "not ET_DYN"
+assert "AArch64" in hdr, "not EM_AARCH64"
+assert "RWE" not in ph, "forbidden RWE segment!"
+assert re.search(r"LOAD\s+.*R E\s+0x10000", ph), f"missing 0x10000-aligned R E segment:\n{ph}"
+assert re.search(r"LOAD\s+.*RW\s+0x10000", ph), f"missing 0x10000-aligned RW segment:\n{ph}"
+for sym in ("ax_fb_init", "ax_fb_touch", "ax_fb_render"):
+    assert sym in ds, f"missing exported symbol {sym}"
+# Verify SysV .hash table resolves every exported symbol
+def elf_hash(name):
+    h = 0
+    for ch in name.encode():
+        h = ((h << 4) + ch) & 0xffffffff
+        g = h & 0xf0000000
+        if g: h ^= g >> 24
+        h &= (~g) & 0xffffffff
+    return h
+nbucket, nchain = struct.unpack_from("<II", b, 0x400)
+buckets = struct.unpack_from(f"<{nbucket}I", b, 0x408)
+chains = struct.unpack_from(f"<{nchain}I", b, 0x408 + nbucket*4)
+for sym in ("ax_fb_init", "ax_fb_touch", "ax_fb_render", "_start"):
+    idx = buckets[elf_hash(sym) % nbucket]
+    found = False
+    while idx != 0:
+        st_name = struct.unpack_from("<I", b, 0x200 + idx*24)[0]
+        end = b.index(b"\0", 0x300 + st_name)
+        if b[0x300 + st_name:end].decode() == sym:
+            found = True
+            break
+        idx = chains[idx]
+    assert found, f"SysV .hash lookup failed for {sym}"
+print(f"OK:{len(b)}")
+PY
+)
+if [[ "$SO_OK" == OK:* ]]; then
+  ok "ARM64 ET_DYN libaxfm.so ($SO_OK, strict R E / RW W^X, 0x10000 align, ax_fb_* in .dynsym + SysV .hash)"
+else
+  fail "ARM64 ET_DYN check failed: $SO_OK"
+fi
+
+# 10. Custom user shared libraries (examples/custom_lib.ax -> x86-64 live ctypes + ARM64 ET_DYN)
+./axiom check examples/custom_lib.ax --json | jq -e '.ok == true and .errors == 0' > /dev/null
+PATH=/nonexistent ./axiom build examples/custom_lib.ax --shared -o "$TMP/libcustom.so" --codeinfo "$TMP/cl_x64.md" > /dev/null
+PATH=/nonexistent ./axiom build examples/custom_lib.ax --target arm64 --shared -o "$TMP/libcustom_a64.so" --codeinfo "$TMP/cl_a64.md" > /dev/null
+CUST_OK=$(python3 - "$TMP/libcustom.so" "$TMP/libcustom_a64.so" << 'PY'
+import ctypes, re, subprocess, sys
+x64_path, a64_path = sys.argv[1], sys.argv[2]
+# Verify ARM64 custom library headers & exports
+hdr = subprocess.check_output(["readelf", "-h", a64_path], text=True)
+ph  = subprocess.check_output(["readelf", "-lW", a64_path], text=True)
+ds  = subprocess.check_output(["readelf", "--dyn-syms", a64_path], text=True)
+assert "DYN (Shared object file)" in hdr and "AArch64" in hdr
+assert "RWE" not in ph
+assert re.search(r"LOAD\s+.*R E\s+0x10000", ph)
+assert re.search(r"LOAD\s+.*RW\s+0x10000", ph)
+for s in ("ax_add", "ax_mul_add", "ax_scaled_sq", "ax_max2", "ax_mix"):
+    assert s in ds, f"missing {s} in ARM64 custom .so"
+# Live dlopen() + call every function in x86-64 custom library via ctypes!
+lib = ctypes.CDLL(x64_path)
+for nm in ("ax_add", "ax_mul_add", "ax_scaled_sq", "ax_max2", "ax_mix"):
+    getattr(lib, nm).restype = ctypes.c_int64
+lib.ax_add.argtypes = [ctypes.c_int64, ctypes.c_int64]
+lib.ax_mul_add.argtypes = [ctypes.c_int64, ctypes.c_int64, ctypes.c_int64]
+lib.ax_scaled_sq.argtypes = [ctypes.c_int64]
+lib.ax_max2.argtypes = [ctypes.c_int64, ctypes.c_int64]
+lib.ax_mix.argtypes = [ctypes.c_int64, ctypes.c_int64, ctypes.c_int64]
+assert lib.ax_add(19, 23) == 42
+assert lib.ax_mul_add(6, 7, 100) == 142
+assert lib.ax_scaled_sq(9) == 810
+assert lib.ax_max2(12, 55) == 55
+assert lib.ax_max2(99, 17) == 99
+assert lib.ax_mix(10, 20, 5) == ((10 + 20) * 5) % 97
+print("OK")
+PY
+)
+if [ "$CUST_OK" = "OK" ]; then
+  ok "Custom user shared libs (examples/custom_lib.ax -> x86-64 live ctypes 6/6 calls + ARM64 ET_DYN 5 exports)"
+else
+  fail "Custom user shared library check failed: $CUST_OK"
 fi
 
 echo "=== v8.0.0 Summary: $PASS passed, $FAIL failed ==="

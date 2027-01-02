@@ -40,6 +40,19 @@ int64_t ax_surface_poll(int64_t handle, int64_t out_event_ptr);
 int64_t ax_surface_present(int64_t handle, int64_t argb_ptr, int64_t width, int64_t height, int64_t stride);
 int64_t ax_surface_close(int64_t handle);
 
+/*
+ * Zero-copy Axiom FM shared-library ABI (libaxfm.so, built via:
+ *   ./axiom build examples/axfm_gui.ax --target arm64 --shared -o libaxfm.so)
+ *   - ax_fb_init(w, h, root):  initialize resolution, DPI scale, live directory root
+ *   - ax_fb_touch(type, x, y): 0=down/tap, 1=move/drag, 2=up, 3=back, 4=refr, 5=theme, 6=hex
+ *                              returns 1 if EXIT tapped, 0 otherwise
+ *   - ax_fb_render(pixels, stride_bytes): write dirty rects directly into caller ARGB8888 buffer;
+ *                              returns 1 if pixels updated, 0 if static frame (0 pixels redrawn)
+ */
+int ax_fb_init(int width, int height, const char* root_path);
+int ax_fb_touch(int type, int x, int y);
+int ax_fb_render(void* pixels, int stride_bytes);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,25 +1,39 @@
 mod axfm_gui;
 
-/// Axiom v8.0.0 Flagship Demo: Dual-Pane File Manager (examples/axfm_gui.ax)
-/// Raw headless 480x800 ARGB8888 framebuffer pipe mode (zero libc, zero X/Wayland required!):
-///   1. Allocates a 480x800 ARGB8888 Canvas (480 * 800 * 4 = 1,536,000 bytes via mmap).
-///   2. Renders the dual-pane UI (toolbar, path bar, 10-row file list + scrollbar,
-///      metadata + TXT/HEX preview pane, 8x16 monospace ASCII bitmap font).
-///   3. Writes the exact raw 1,536,000 bytes to stdout (fd 1) via raw Linux write.
-///   4. Loops reading touch commands from stdin (fd 0):
-///        "T <x> <y>\n"  -> hit-tests buttons/file rows, redraws & writes full frame
-///        "Q\n" (or EOF) -> unmaps buffer & exits 0.
-const FB_WIDTH: i64 = 480;
-const FB_HEIGHT: i64 = 800;
-const FB_STRIDE: i64 = 1920;
-const FB_BYTES: i64 = 1536000;
-const DEFAULT_DIR: Str = "/home/user/projects";
+/// Axiom v8.0.0 Flagship App: Native-Resolution Live-FS Dual-Pane File Manager
+///
+/// Standalone Linux / Termux mode (zero libc, zero X/Wayland required):
+///   ./axfm_gui --fb <W> <H> --root <path>   (defaults: 480x800, ".")
+///   stdout (fd 1) <- exact W*H*4 raw ARGB8888 frames
+///   stdin  (fd 0) -> "T <x> <y>\n" (tap/select/open dir/buttons)
+///                    "M <x> <y>\n" (drag scroll with pixel shift)
+///                    "U\n"         (drag end)
+///                    "Q\n" / EOF   (munmap & exit 0)
+///
+/// Android Zero-Copy Shared Library mode (ET_DYN, strict W^X, 0x10000 align):
+///   ./axiom build examples/axfm_gui.ax --target arm64 --shared -o libaxfm.so
+///   Exports: ax_fb_init(w, h, root), ax_fb_touch(type, x, y), ax_fb_render(pixels, stride)
+///
+/// Live Linux syscalls: openat(56), close(57), getdents64(61), newfstatat(79),
+///                      read(63), write(64), mmap(222), munmap(215), exit(93)
+/// All directory changes & file opens pass through sanitize_path (AX053).
+const DEFAULT_WIDTH: i64 = 480;
+const DEFAULT_HEIGHT: i64 = 800;
+const DEFAULT_DIR: Str = ".";
 
 struct Canvas {
   fb_ptr: i64,
   width: i64,
   height: i64,
   stride: i64,
+}
+
+struct DirtyRect {
+  x0: i64,
+  y0: i64,
+  x1: i64,
+  y1: i64,
+  active: i64,
 }
 
 struct Theme {
@@ -33,8 +47,30 @@ struct AppState {
   selected_idx: i64,
   theme_dark: i64,
   hex_mode: i64,
+  dpi_scale: i64,
   left_w: i64,
   right_w: i64,
+}
+
+impl Canvas {
+  fn from_raw(ptr: usize, width: i64, height: i64, stride_bytes: i64) -> Canvas
+    eff [pure]
+  {
+    let mut s = stride_bytes;
+    if s < width * 4 {
+      s = width * 4;
+    }
+    return Canvas { fb_ptr: ptr, width: width, height: height, stride: s };
+  }
+}
+
+fn dpi_scale_for(width: i64) -> i64
+  eff [pure]
+{
+  let mut s = width / 360;
+  if s < 1 { s = 1; }
+  if s > 3 { s = 3; }
+  return s;
 }
 
 fn ui_split_pane(total_w: i64, ratio_pct: i64) -> i64
@@ -52,16 +88,25 @@ fn ui_button(bx: i64, by: i64, bw: i64, bh: i64, px: i64, py: i64) -> i64
   return 0;
 }
 
+fn dirty_reset() -> DirtyRect
+  eff [pure]
+{
+  return DirtyRect { x0: 0, y0: 0, x1: 0, y1: 0, active: 0 };
+}
+
 fn main() -> i64
   eff [io.read, io.write]
   cap [FsRead]
 {
-  // Validate path via verified sanitizer (AX053 clean)
+  // Validate default root directory via verified sanitizer (AX053 clean)
   let safe_dir = sanitize_path(DEFAULT_DIR);
+  let _r = safe_dir;
 
-  // Dual-pane layout geometry matching std/ui.ax (480x800 portrait phone/Termux layout)
-  let left_w = ui_split_pane(FB_WIDTH, 44);
-  let right_w = FB_WIDTH - left_w;
+  // Dynamic layout defaults (overridden at runtime by --fb <W> <H> --root <path>)
+  let scale = dpi_scale_for(DEFAULT_WIDTH);
+  let left_w = ui_split_pane(DEFAULT_WIDTH, 43);
+  let right_w = DEFAULT_WIDTH - left_w;
+  let _dirty = dirty_reset();
   let theme = Theme {
     is_dark: 1,
     bg: 4279244832,
@@ -72,12 +117,14 @@ fn main() -> i64
     selected_idx: 0,
     theme_dark: theme.is_dark,
     hex_mode: 0,
+    dpi_scale: scale,
     left_w: left_w,
     right_w: right_w,
   };
 
-  // Run raw zero-libc 480x800 ARGB8888 headless framebuffer pipe loop:
-  //   stdout (fd 1) <- exact 1,536,000-byte frames
-  //   stdin  (fd 0) -> "T <x> <y>\n" (redraw + emit frame) | "Q\n" (exit 0)
+  // Run dynamic-resolution live-filesystem zero-libc framebuffer loop:
+  //   --fb <W> <H> --root <path>  (defaults: 480x800, ".")
+  //   stdout (fd 1) <- exact W*H*4-byte ARGB8888 frames
+  //   stdin  (fd 0) -> "T <x> <y>\n" | "M <x> <y>\n" | "U\n" | "Q\n"
   return axfm_fb_pipe_run(state.theme_dark, state.hex_mode);
 }

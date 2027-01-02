@@ -19,7 +19,7 @@ A64_RO_LEN:     .skip 8
 A64_PATCH_CNT:  .skip 8
 A64_CONST_CNT:  .skip 8
 A64_VAR_CNT:    .skip 8
-A64_BIN:        .skip 65536
+A64_BIN:        .skip 131072
 A64_RO:         .skip 32768
 # Patch (16 bytes): code_off_of_adr(8), ro_off(8)
 A64_PATCHES:    .skip 256 * 16
@@ -39,6 +39,28 @@ a64_kw_escape:  .asciz "escape_html(\""
 a64_kw_cteq:    .asciz "const_time_eq(\""
 a64_kw_axfm:    .asciz "axfm_fb_pipe_run("
 a64_kw_main:    .asciz "fn main("
+
+# Dynamic string table (.dynstr) for ARM64 ET_DYN shared library (libaxfm.so)
+a64_dynstr:
+    .byte 0                                         # off 0: ""
+    .asciz "libaxfm.so"                             # off 1
+    .asciz "ax_fb_init"                             # off 12
+    .asciz "ax_fb_touch"                            # off 23
+    .asciz "ax_fb_render"                           # off 35
+    .asciz "_start"                                 # off 48
+a64_dynstr_end:
+
+# Section header string table (.shstrtab)
+a64_shstrtab:
+    .byte 0                                         # off 0: ""
+    .asciz ".text"                                  # off 1
+    .asciz ".dynsym"                                # off 7
+    .asciz ".dynstr"                                # off 15
+    .asciz ".hash"                                  # off 23
+    .asciz ".dynamic"                               # off 29
+    .asciz ".bss"                                   # off 38
+    .asciz ".shstrtab"                              # off 43
+a64_shstrtab_end:
 
 .text
 
@@ -260,6 +282,17 @@ a64_parse_int:
 # compile_ax_to_arm64(rdi=src_buf, rsi=src_len, rdx=out_path) -> rax = bytes (or -1)
 .global compile_ax_to_arm64
 compile_ax_to_arm64:
+    cmp  qword ptr [SHARED_FLAG], 1
+    jne  .a64_not_sh
+    push rdi; push rsi; push rdx
+    lea  rsi, [a64_kw_axfm]
+    call str_contains
+    test rax, rax
+    pop  rdx; pop rsi; pop rdi
+    jnz  compile_ax_arm64_shared
+    mov  rcx, 1                     # arch = ARM64 (EM_AARCH64=183)
+    jmp  compile_ax_custom_so
+.a64_not_sh:
     push rdi; push rsi; push rdx
     lea  rsi, [a64_kw_axfm]
     call str_contains
@@ -273,8 +306,329 @@ compile_ax_to_arm64:
     jz   .a64_legacy
     jmp  compile_ax_v6_arm64
 
+# ------------------------------------------------------------------
+# Helper: SysV ELF hash(rdi=cstr) -> eax
+# ------------------------------------------------------------------
+a64_elf_hash:
+    xor  eax, eax
+.aeh_lp:
+    movzx ecx, byte ptr [rdi]
+    test ecx, ecx
+    jz   .aeh_ret
+    shl  eax, 4
+    add  eax, ecx
+    mov  edx, eax
+    and  edx, 0xf0000000
+    jz   .aeh_ng
+    mov  r8d, edx
+    shr  r8d, 24
+    xor  eax, r8d
+.aeh_ng:
+    not  edx
+    and  eax, edx
+    inc  rdi
+    jmp  .aeh_lp
+.aeh_ret:
+    ret
+
+# ------------------------------------------------------------------
+# Emits valid zero-libc ARM64 ET_DYN shared library (libaxfm.so)
+#   - EM_AARCH64 (183), ET_DYN (3), 0x10000 page alignment
+#   - Strict W^X:
+#       PT_LOAD[0] PF_R|PF_X (5): 0x00000 .. 0x1000+blob_len (.dynsym/.dynstr/.hash/.text)
+#       PT_LOAD[1] PF_R|PF_W (6): 0x10000 .. filesz=0x100, memsz=0x10000 (.dynamic + .bss)
+#       PT_DYNAMIC PF_R|PF_W (6): 0x10000 (8 x Elf64_Dyn)
+#       PT_GNU_STACK PF_R|PF_W (6): non-executable stack
+#   - Exports: ax_fb_init, ax_fb_touch, ax_fb_render, _start
+#   - Zero relocations inside .text; g_state at PC-relative 0x10100!
+# ------------------------------------------------------------------
+compile_ax_arm64_shared:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov  r12, rdx                   # out_path
+
+    # Zero entire output image buffer up to 0x10700 (67,328 bytes)
+    lea  rdi, [A64_BIN]
+    mov  rsi, 0x10700
+    call mem_zero
+
+    # Compute blob_len
+    lea  rsi, [a64_axfm_fb_start]
+    lea  r13, [a64_axfm_fb_end]
+    sub  r13, rsi                   # blob_len
+    cmp  r13, 0xe800
+    jg   .as_err
+
+    # Copy pure PIC AArch64 .text blob at file offset 0x1000 (vaddr 0x1000)
+    xor  rcx, rcx
+.as_cp_txt:
+    cmp  rcx, r13
+    jge  .as_dynstr
+    mov  al, byte ptr [rsi + rcx]
+    mov  byte ptr [A64_BIN + 0x1000 + rcx], al
+    inc  rcx
+    jmp  .as_cp_txt
+
+.as_dynstr:
+    # Copy .dynstr at 0x0300
+    lea  rsi, [a64_dynstr]
+    lea  r14, [a64_dynstr_end]
+    sub  r14, rsi                   # dynstr_len
+    xor  rcx, rcx
+.as_cp_ds:
+    cmp  rcx, r14
+    jge  .as_dynsym
+    mov  al, byte ptr [rsi + rcx]
+    mov  byte ptr [A64_BIN + 0x0300 + rcx], al
+    inc  rcx
+    jmp  .as_cp_ds
+
+.as_dynsym:
+    # Populate .dynsym at 0x0200 (5 entries x 24B = 120B)
+    # [0] STN_UNDEF already zeroed
+    # Helper macro for Elf64_Sym at A64_BIN + 0x200 + idx*24
+    # st_name(4), st_info(1), st_other(1), st_shndx(2), st_value(8), st_size(8)
+    # [1] ax_fb_init (dynstr off 12)
+    mov  dword ptr [A64_BIN + 0x200 + 24 + 0], 12
+    mov  byte  ptr [A64_BIN + 0x200 + 24 + 4], 0x12   # STB_GLOBAL | STT_FUNC
+    mov  word  ptr [A64_BIN + 0x200 + 24 + 6], 1      # shndx = .text
+    mov  rax, qword ptr [a64_axfm_off_init]
+    add  rax, 0x1000
+    mov  qword ptr [A64_BIN + 0x200 + 24 + 8], rax
+    mov  qword ptr [A64_BIN + 0x200 + 24 + 16], 48
+
+    # [2] ax_fb_touch (dynstr off 23)
+    mov  dword ptr [A64_BIN + 0x200 + 48 + 0], 23
+    mov  byte  ptr [A64_BIN + 0x200 + 48 + 4], 0x12
+    mov  word  ptr [A64_BIN + 0x200 + 48 + 6], 1
+    mov  rax, qword ptr [a64_axfm_off_touch]
+    add  rax, 0x1000
+    mov  qword ptr [A64_BIN + 0x200 + 48 + 8], rax
+    mov  qword ptr [A64_BIN + 0x200 + 48 + 16], 48
+
+    # [3] ax_fb_render (dynstr off 35)
+    mov  dword ptr [A64_BIN + 0x200 + 72 + 0], 35
+    mov  byte  ptr [A64_BIN + 0x200 + 72 + 4], 0x12
+    mov  word  ptr [A64_BIN + 0x200 + 72 + 6], 1
+    mov  rax, qword ptr [a64_axfm_off_render]
+    add  rax, 0x1000
+    mov  qword ptr [A64_BIN + 0x200 + 72 + 8], rax
+    mov  qword ptr [A64_BIN + 0x200 + 72 + 16], 48
+
+    # [4] _start (dynstr off 48)
+    mov  dword ptr [A64_BIN + 0x200 + 96 + 0], 48
+    mov  byte  ptr [A64_BIN + 0x200 + 96 + 4], 0x12
+    mov  word  ptr [A64_BIN + 0x200 + 96 + 6], 1
+    mov  qword ptr [A64_BIN + 0x200 + 96 + 8], 0x1000
+    mov  qword ptr [A64_BIN + 0x200 + 96 + 16], 48
+
+    # Build SysV .hash table at 0x0400 (nbucket=3, nchain=5, buckets[3], chains[5] = 40B)
+    mov  dword ptr [A64_BIN + 0x400 + 0], 3           # nbucket
+    mov  dword ptr [A64_BIN + 0x400 + 4], 5           # nchain
+    # Insert symbols 1..4 into buckets/chains
+    mov  rbx, 1
+.as_hl:
+    cmp  rbx, 5
+    jge  .as_dynamic
+    imul rax, rbx, 24
+    mov  ecx, dword ptr [A64_BIN + 0x200 + rax]       # st_name
+    lea  rdi, [A64_BIN + 0x300 + rcx]
+    call a64_elf_hash
+    xor  edx, edx
+    mov  ecx, 3
+    div  ecx                                          # edx = bucket idx (0..2)
+    # Chain insert: old = buckets[edx]; buckets[edx] = rbx; chains[rbx] = old
+    mov  r8d, dword ptr [A64_BIN + 0x400 + 8 + rdx*4]
+    mov  dword ptr [A64_BIN + 0x400 + 8 + rdx*4], ebx
+    mov  dword ptr [A64_BIN + 0x400 + 20 + rbx*4], r8d
+    inc  rbx
+    jmp  .as_hl
+
+.as_dynamic:
+    # Populate .dynamic at 0x10000 (inside RW PT_LOAD[1])
+    # DT_HASH(4) = 0x400
+    mov  qword ptr [A64_BIN + 0x10000 + 0],   4
+    mov  qword ptr [A64_BIN + 0x10000 + 8],   0x400
+    # DT_STRTAB(5) = 0x300
+    mov  qword ptr [A64_BIN + 0x10000 + 16],  5
+    mov  qword ptr [A64_BIN + 0x10000 + 24],  0x300
+    # DT_SYMTAB(6) = 0x200
+    mov  qword ptr [A64_BIN + 0x10000 + 32],  6
+    mov  qword ptr [A64_BIN + 0x10000 + 40],  0x200
+    # DT_STRSZ(10) = dynstr_len
+    mov  qword ptr [A64_BIN + 0x10000 + 48],  10
+    mov  qword ptr [A64_BIN + 0x10000 + 56],  r14
+    # DT_SYMENT(11) = 24
+    mov  qword ptr [A64_BIN + 0x10000 + 64],  11
+    mov  qword ptr [A64_BIN + 0x10000 + 72],  24
+    # DT_SONAME(14) = 1 ("libaxfm.so")
+    mov  qword ptr [A64_BIN + 0x10000 + 80],  14
+    mov  qword ptr [A64_BIN + 0x10000 + 88],  1
+    # DT_NULL(0)
+    mov  qword ptr [A64_BIN + 0x10000 + 96],  0
+    mov  qword ptr [A64_BIN + 0x10000 + 104], 0
+
+    # Copy .shstrtab at 0x10400
+    lea  rsi, [a64_shstrtab]
+    lea  r15, [a64_shstrtab_end]
+    sub  r15, rsi
+    xor  rcx, rcx
+.as_cp_shs:
+    cmp  rcx, r15
+    jge  .as_hdrs
+    mov  al, byte ptr [rsi + rcx]
+    mov  byte ptr [A64_BIN + 0x10400 + rcx], al
+    inc  rcx
+    jmp  .as_cp_shs
+
+.as_hdrs:
+    # ELF64 Header (ET_DYN=3, EM_AARCH64=183)
+    mov  dword ptr [A64_BIN + 0],  0x464c457f
+    mov  byte  ptr [A64_BIN + 4],  2                  # ELFCLASS64
+    mov  byte  ptr [A64_BIN + 5],  1                  # ELFDATA2LSB
+    mov  byte  ptr [A64_BIN + 6],  1                  # EV_CURRENT
+    mov  word  ptr [A64_BIN + 16], 3                  # ET_DYN (shared object)
+    mov  word  ptr [A64_BIN + 18], 183                # EM_AARCH64
+    mov  dword ptr [A64_BIN + 20], 1                  # EV_CURRENT
+    mov  qword ptr [A64_BIN + 24], 0x1000             # e_entry
+    mov  qword ptr [A64_BIN + 32], 64                 # e_phoff
+    mov  qword ptr [A64_BIN + 40], 0x10500            # e_shoff
+    mov  word  ptr [A64_BIN + 52], 64                 # e_ehsize
+    mov  word  ptr [A64_BIN + 54], 56                 # e_phentsize
+    mov  word  ptr [A64_BIN + 56], 4                  # e_phnum
+    mov  word  ptr [A64_BIN + 58], 64                 # e_shentsize
+    mov  word  ptr [A64_BIN + 60], 8                  # e_shnum
+    mov  word  ptr [A64_BIN + 62], 7                  # e_shstrndx
+
+    # Phdr[0]: PT_LOAD (PF_R | PF_X = 5) at 0x0, filesz/memsz = 0x1000 + blob_len, align = 0x10000
+    lea  rax, [r13 + 0x1000]
+    mov  dword ptr [A64_BIN + 64 + 0],  1             # PT_LOAD
+    mov  dword ptr [A64_BIN + 64 + 4],  5             # PF_R | PF_X
+    mov  qword ptr [A64_BIN + 64 + 8],  0             # p_offset
+    mov  qword ptr [A64_BIN + 64 + 16], 0             # p_vaddr
+    mov  qword ptr [A64_BIN + 64 + 24], 0             # p_paddr
+    mov  qword ptr [A64_BIN + 64 + 32], rax           # p_filesz
+    mov  qword ptr [A64_BIN + 64 + 40], rax           # p_memsz
+    mov  qword ptr [A64_BIN + 64 + 48], 0x10000       # p_align
+
+    # Phdr[1]: PT_LOAD (PF_R | PF_W = 6) at 0x10000, filesz=0x100, memsz=0x10000, align=0x10000
+    mov  dword ptr [A64_BIN + 120 + 0],  1            # PT_LOAD
+    mov  dword ptr [A64_BIN + 120 + 4],  6            # PF_R | PF_W
+    mov  qword ptr [A64_BIN + 120 + 8],  0x10000      # p_offset
+    mov  qword ptr [A64_BIN + 120 + 16], 0x10000      # p_vaddr
+    mov  qword ptr [A64_BIN + 120 + 24], 0x10000      # p_paddr
+    mov  qword ptr [A64_BIN + 120 + 32], 0x100        # p_filesz
+    mov  qword ptr [A64_BIN + 120 + 40], 0x10000      # p_memsz
+    mov  qword ptr [A64_BIN + 120 + 48], 0x10000      # p_align
+
+    # Phdr[2]: PT_DYNAMIC (PF_R | PF_W = 6) at 0x10000, size=128
+    mov  dword ptr [A64_BIN + 176 + 0],  2            # PT_DYNAMIC
+    mov  dword ptr [A64_BIN + 176 + 4],  6            # PF_R | PF_W
+    mov  qword ptr [A64_BIN + 176 + 8],  0x10000      # p_offset
+    mov  qword ptr [A64_BIN + 176 + 16], 0x10000      # p_vaddr
+    mov  qword ptr [A64_BIN + 176 + 24], 0x10000      # p_paddr
+    mov  qword ptr [A64_BIN + 176 + 32], 128          # p_filesz
+    mov  qword ptr [A64_BIN + 176 + 40], 128          # p_memsz
+    mov  qword ptr [A64_BIN + 176 + 48], 8            # p_align
+
+    # Phdr[3]: PT_GNU_STACK (PF_R | PF_W = 6) non-executable stack
+    mov  dword ptr [A64_BIN + 232 + 0],  0x6474e551   # PT_GNU_STACK
+    mov  dword ptr [A64_BIN + 232 + 4],  6            # PF_R | PF_W
+    mov  qword ptr [A64_BIN + 232 + 48], 16
+
+    # Section Headers at 0x10500 (8 x 64B = 512B -> total file = 0x10700 = 67,328B)
+    # Shdr[0]: SHT_NULL (already zero)
+    # Shdr[1]: .text (name off 1, SHT_PROGBITS=1, SHF_ALLOC|SHF_EXECINSTR=6)
+    mov  dword ptr [A64_BIN + 0x10540 + 0],  1
+    mov  dword ptr [A64_BIN + 0x10540 + 4],  1
+    mov  qword ptr [A64_BIN + 0x10540 + 8],  6
+    mov  qword ptr [A64_BIN + 0x10540 + 16], 0x1000
+    mov  qword ptr [A64_BIN + 0x10540 + 24], 0x1000
+    mov  qword ptr [A64_BIN + 0x10540 + 32], r13
+    mov  qword ptr [A64_BIN + 0x10540 + 48], 16
+
+    # Shdr[2]: .dynsym (name off 7, SHT_DYNSYM=11, SHF_ALLOC=2, link=3, info=1, entsize=24)
+    mov  dword ptr [A64_BIN + 0x10580 + 0],  7
+    mov  dword ptr [A64_BIN + 0x10580 + 4],  11
+    mov  qword ptr [A64_BIN + 0x10580 + 8],  2
+    mov  qword ptr [A64_BIN + 0x10580 + 16], 0x200
+    mov  qword ptr [A64_BIN + 0x10580 + 24], 0x200
+    mov  qword ptr [A64_BIN + 0x10580 + 32], 120
+    mov  dword ptr [A64_BIN + 0x10580 + 40], 3
+    mov  dword ptr [A64_BIN + 0x10580 + 44], 1
+    mov  qword ptr [A64_BIN + 0x10580 + 48], 8
+    mov  qword ptr [A64_BIN + 0x10580 + 56], 24
+
+    # Shdr[3]: .dynstr (name off 15, SHT_STRTAB=3, SHF_ALLOC=2)
+    mov  dword ptr [A64_BIN + 0x105c0 + 0],  15
+    mov  dword ptr [A64_BIN + 0x105c0 + 4],  3
+    mov  qword ptr [A64_BIN + 0x105c0 + 8],  2
+    mov  qword ptr [A64_BIN + 0x105c0 + 16], 0x300
+    mov  qword ptr [A64_BIN + 0x105c0 + 24], 0x300
+    mov  qword ptr [A64_BIN + 0x105c0 + 32], r14
+    mov  qword ptr [A64_BIN + 0x105c0 + 48], 1
+
+    # Shdr[4]: .hash (name off 23, SHT_HASH=5, SHF_ALLOC=2, link=2, entsize=4)
+    mov  dword ptr [A64_BIN + 0x10600 + 0],  23
+    mov  dword ptr [A64_BIN + 0x10600 + 4],  5
+    mov  qword ptr [A64_BIN + 0x10600 + 8],  2
+    mov  qword ptr [A64_BIN + 0x10600 + 16], 0x400
+    mov  qword ptr [A64_BIN + 0x10600 + 24], 0x400
+    mov  qword ptr [A64_BIN + 0x10600 + 32], 40
+    mov  dword ptr [A64_BIN + 0x10600 + 40], 2
+    mov  qword ptr [A64_BIN + 0x10600 + 48], 8
+    mov  qword ptr [A64_BIN + 0x10600 + 56], 4
+
+    # Shdr[5]: .dynamic (name off 29, SHT_DYNAMIC=6, SHF_ALLOC|SHF_WRITE=3, link=3, entsize=16)
+    mov  dword ptr [A64_BIN + 0x10640 + 0],  29
+    mov  dword ptr [A64_BIN + 0x10640 + 4],  6
+    mov  qword ptr [A64_BIN + 0x10640 + 8],  3
+    mov  qword ptr [A64_BIN + 0x10640 + 16], 0x10000
+    mov  qword ptr [A64_BIN + 0x10640 + 24], 0x10000
+    mov  qword ptr [A64_BIN + 0x10640 + 32], 128
+    mov  dword ptr [A64_BIN + 0x10640 + 40], 3
+    mov  qword ptr [A64_BIN + 0x10640 + 48], 8
+    mov  qword ptr [A64_BIN + 0x10640 + 56], 16
+
+    # Shdr[6]: .bss (name off 38, SHT_NOBITS=8, SHF_ALLOC|SHF_WRITE=3)
+    mov  dword ptr [A64_BIN + 0x10680 + 0],  38
+    mov  dword ptr [A64_BIN + 0x10680 + 4],  8
+    mov  qword ptr [A64_BIN + 0x10680 + 8],  3
+    mov  qword ptr [A64_BIN + 0x10680 + 16], 0x10100
+    mov  qword ptr [A64_BIN + 0x10680 + 24], 0x10100
+    mov  qword ptr [A64_BIN + 0x10680 + 32], 0x8000
+    mov  qword ptr [A64_BIN + 0x10680 + 48], 16
+
+    # Shdr[7]: .shstrtab (name off 43, SHT_STRTAB=3)
+    mov  dword ptr [A64_BIN + 0x106c0 + 0],  43
+    mov  dword ptr [A64_BIN + 0x106c0 + 4],  3
+    mov  qword ptr [A64_BIN + 0x106c0 + 8],  0
+    mov  qword ptr [A64_BIN + 0x106c0 + 16], 0
+    mov  qword ptr [A64_BIN + 0x106c0 + 24], 0x10400
+    mov  qword ptr [A64_BIN + 0x106c0 + 32], r15
+    mov  qword ptr [A64_BIN + 0x106c0 + 48], 1
+
+    # Write libaxfm.so (0x10700 bytes, mode 0755)
+    mov  rdi, r12
+    lea  rsi, [A64_BIN]
+    mov  rdx, 0x10700
+    mov  rcx, 493
+    call write_file_all
+    test rax, rax
+    js   .as_err
+    mov  rax, 0x10700
+    pop  r15; pop r14; pop r13; pop r12; pop rbx
+    ret
+.as_err:
+    mov  rax, -1
+    pop  r15; pop r14; pop r13; pop r12; pop rbx
+    ret
+
 # Emits standalone static Linux AArch64 ELF64 (EM_AARCH64=183, strict W^X)
-# containing the full 480x800 ARGB8888 framebuffer pipe engine + 8x16 font.
+# containing the full dynamic-resolution live-fs ARGB8888 axfm engine + 8x16 font.
 compile_ax_arm64_axfm:
     push rbx
     push r12
@@ -287,7 +641,7 @@ compile_ax_arm64_axfm:
     # Copy pure PIC AArch64 flat machine-code blob at offset 120 (0x78)
     lea  rsi, [a64_axfm_fb_start]
     lea  r13, [a64_axfm_fb_end]
-    sub  r13, rsi                   # blob_len (5020 bytes)
+    sub  r13, rsi                   # blob_len
     xor  rcx, rcx
 .axf_cp:
     cmp  rcx, r13
@@ -298,7 +652,7 @@ compile_ax_arm64_axfm:
     jmp  .axf_cp
 
 .axf_hdr:
-    lea  rbx, [r13 + A64_HDR_TOTAL] # total ELF size (5140 bytes)
+    lea  rbx, [r13 + A64_HDR_TOTAL] # total ELF size
     # ELF64 header
     mov  dword ptr [A64_BIN + 0],  0x464c457f
     mov  byte  ptr [A64_BIN + 4],  2            # ELFCLASS64

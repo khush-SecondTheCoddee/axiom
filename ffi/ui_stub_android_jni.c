@@ -1,20 +1,92 @@
 /*
- * Axiom v8.0.0 Reference Bridge: Android NDK / JNI (ANativeWindow + Vulkan hook)
+ * Axiom v8.0.0 Zero-Copy Android NDK / JNI Bridge
+ *
+ * Links directly with libaxfm.so (emitted by:
+ *   ./axiom build examples/axfm_gui.ax --target arm64 --shared -o libaxfm.so)
+ * and Android libjnigraphics.so (AndroidBitmap_lockPixels / unlockPixels).
+ *
+ * Zero stdout pipes, zero Java heap copies: Axiom writes dirty rects straight
+ * into the ARGB_8888 Bitmap backing memory locked by libjnigraphics.
+ *
  * Build with Android NDK clang:
- *   aarch64-linux-android28-clang -shared app.o ffi/ui_stub_android_jni.c -landroid -llog -o libaxiom_app.so
+ *   aarch64-linux-android28-clang -shared -fPIC ffi/ui_stub_android_jni.c \
+ *       -LjniLibs/arm64-v8a -laxfm -ljnigraphics -landroid -llog -o libaxfm_jni.so
  */
 #include "ui_bridge.h"
 
 #ifdef __ANDROID__
+#include <android/bitmap.h>
+#include <android/log.h>
 #include <android/native_window.h>
+#include <jni.h>
 #include <string.h>
+
+#define AX_LOG_TAG "AxiomFM"
+
+/* --- Zero-Copy AndroidBitmap JNI Entrypoints for MainActivity.java --- */
+
+JNIEXPORT jint JNICALL
+Java_dev_axiom_fm_MainActivity_nativeInit(
+    JNIEnv* env, jobject thiz, jint width, jint height, jstring root_path)
+{
+    (void)thiz;
+    const char* root = ".";
+    const char* utf = 0;
+    if (root_path) {
+        utf = (*env)->GetStringUTFChars(env, root_path, 0);
+        if (utf) root = utf;
+    }
+    int rc = ax_fb_init((int)width, (int)height, root);
+    __android_log_print(ANDROID_LOG_INFO, AX_LOG_TAG,
+                        "ax_fb_init(%d, %d, %s) -> %d",
+                        (int)width, (int)height, root, rc);
+    if (utf) (*env)->ReleaseStringUTFChars(env, root_path, utf);
+    return (jint)rc;
+}
+
+JNIEXPORT jint JNICALL
+Java_dev_axiom_fm_MainActivity_nativeTouch(
+    JNIEnv* env, jobject thiz, jint type, jint x, jint y)
+{
+    (void)env;
+    (void)thiz;
+    return (jint)ax_fb_touch((int)type, (int)x, (int)y);
+}
+
+JNIEXPORT jint JNICALL
+Java_dev_axiom_fm_MainActivity_nativeRender(
+    JNIEnv* env, jobject thiz, jobject bitmap)
+{
+    (void)thiz;
+    if (!bitmap) return 0;
+
+    AndroidBitmapInfo info;
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        return -1;
+    }
+    if (info.format != ANDROID_BITMAP_FORMAT_RGBA_8888) {
+        return -2;
+    }
+
+    void* pixels = 0;
+    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        return -3;
+    }
+
+    /* Zero-copy: Axiom draws dirty rects straight into Bitmap memory using info.stride */
+    int drew = ax_fb_render(pixels, (int)info.stride);
+
+    AndroidBitmap_unlockPixels(env, bitmap);
+    return (jint)drew;
+}
+
+/* --- Legacy ANativeWindow Surface Bridge (std/ui_ffi.ax compatibility) --- */
 
 typedef struct {
     ANativeWindow* window;
     int w, h;
 } AxAndroidSurface;
 
-/* Supplied by JNI onSurfaceCreated -> ANativeWindow_fromSurface() */
 static ANativeWindow* g_pending_window = 0;
 
 void ax_android_attach_window(ANativeWindow* win) {
@@ -37,7 +109,6 @@ int64_t ax_surface_open(int64_t title_ptr, int64_t width, int64_t height) {
 int64_t ax_surface_poll(int64_t handle, int64_t out_event_ptr) {
     (void)handle;
     (void)out_event_ptr;
-    /* Forward motion/key events from AInputQueue_getEvent() */
     return 0;
 }
 
@@ -68,4 +139,7 @@ int64_t ax_surface_open(int64_t t, int64_t w, int64_t h) { (void)t; (void)w; (vo
 int64_t ax_surface_poll(int64_t h, int64_t e) { (void)h; (void)e; return 0; }
 int64_t ax_surface_present(int64_t h, int64_t p, int64_t w, int64_t ht, int64_t s) { (void)h;(void)p;(void)w;(void)ht;(void)s; return -1; }
 int64_t ax_surface_close(int64_t h) { (void)h; return 0; }
+int ax_fb_init(int w, int h, const char* root) { (void)w; (void)h; (void)root; return 0; }
+int ax_fb_touch(int type, int x, int y) { (void)type; (void)x; (void)y; return 0; }
+int ax_fb_render(void* pixels, int stride) { (void)pixels; (void)stride; return 0; }
 #endif

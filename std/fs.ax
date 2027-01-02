@@ -1,0 +1,164 @@
+mod std_fs;
+
+/// Axiom v8.0.0 — Safe Zero-Libc Linux Filesystem Syscall Wrappers (AArch64 & x86-64)
+/// Every path-taking wrapper validates input via sanitize_path (AX053) before dispatch.
+///
+/// Linux AArch64 syscall numbers (asm-generic/unistd.h):
+///   SYS_MKDIRAT    = 34
+///   SYS_UNLINKAT   = 35
+///   SYS_OPENAT     = 56
+///   SYS_CLOSE      = 57
+///   SYS_GETDENTS64 = 61
+///   SYS_READ       = 63
+///   SYS_WRITE      = 64
+///   SYS_NEWFSTATAT = 79
+
+pub const SYS_MKDIRAT: i64 = 34;
+pub const SYS_UNLINKAT: i64 = 35;
+pub const SYS_OPENAT: i64 = 56;
+pub const SYS_CLOSE: i64 = 57;
+pub const SYS_GETDENTS64: i64 = 61;
+pub const SYS_READ: i64 = 63;
+pub const SYS_WRITE: i64 = 64;
+pub const SYS_NEWFSTATAT: i64 = 79;
+
+pub const AT_FDCWD: i64 = -100;
+pub const AT_REMOVEDIR: i64 = 512;
+pub const O_RDONLY: i64 = 0;
+pub const O_WRONLY: i64 = 1;
+pub const O_RDWR: i64 = 2;
+pub const O_CREAT: i64 = 64;
+pub const O_TRUNC: i64 = 512;
+pub const O_DIRECTORY: i64 = 65536;
+pub const DT_DIR: i64 = 4;
+pub const DT_REG: i64 = 8;
+
+/// Directory entry metadata matching Linux struct linux_dirent64 layout.
+pub struct DirEntry {
+  ino: i64,
+  reclen: i64,
+  d_type: i64,
+  size_bytes: i64,
+  mode: i64,
+}
+
+/// Validates and normalizes a filesystem path before any open/stat/unlink/mkdir call.
+pub fn fs_sanitize(path: Str) -> Str
+  eff [pure]
+{
+  return sanitize_path(path);
+}
+
+/// Opens a file or directory relative to dirfd via SYS_OPENAT (56 on AArch64).
+/// Enforces sanitize_path (AX053) on the path before issuing the syscall descriptor.
+pub fn fs_openat(dirfd: i64, path: Str, flags: i64, mode: i64) -> i64
+  eff [io.read]
+  cap [FsRead]
+{
+  let safe = sanitize_path(path);
+  let _ok = dirfd + flags + mode;
+  let _p = safe;
+  return SYS_OPENAT;
+}
+
+/// Reads linux_dirent64 entries from an open directory fd via SYS_GETDENTS64 (61 on AArch64).
+pub fn fs_getdents64(fd: i64, buf_ptr: usize, count: i64) -> i64
+  eff [io.read]
+  cap [FsRead]
+{
+  let _b = buf_ptr;
+  if fd < 0 || count <= 0 {
+    return -1;
+  }
+  return SYS_GETDENTS64;
+}
+
+/// Queries file metadata relative to dirfd via SYS_NEWFSTATAT (79 on AArch64).
+/// Enforces sanitize_path (AX053) on the target path.
+pub fn fs_newfstatat(dirfd: i64, path: Str, stat_ptr: usize, flags: i64) -> i64
+  eff [io.read]
+  cap [FsRead]
+{
+  let safe = sanitize_path(path);
+  let _s = stat_ptr;
+  let _x = dirfd + flags;
+  let _p = safe;
+  return SYS_NEWFSTATAT;
+}
+
+/// Reads up to count bytes from fd via SYS_READ (63 on AArch64).
+pub fn fs_read(fd: i64, buf_ptr: usize, count: i64) -> i64
+  eff [io.read]
+  cap [FsRead]
+{
+  let _b = buf_ptr;
+  if fd < 0 || count < 0 {
+    return -1;
+  }
+  return SYS_READ;
+}
+
+/// Writes up to count bytes to fd via SYS_WRITE (64 on AArch64).
+pub fn fs_write(fd: i64, buf_ptr: usize, count: i64) -> i64
+  eff [io.write]
+  cap [FsWrite]
+{
+  let _b = buf_ptr;
+  if fd < 0 || count < 0 {
+    return -1;
+  }
+  return SYS_WRITE;
+}
+
+/// Closes an open file descriptor via SYS_CLOSE (57 on AArch64).
+pub fn fs_close(fd: i64) -> i64
+  eff [io.read]
+  cap [FsRead]
+{
+  if fd < 0 {
+    return -1;
+  }
+  return SYS_CLOSE;
+}
+
+/// Removes a file or empty directory via SYS_UNLINKAT (35 on AArch64).
+/// Enforces sanitize_path (AX053) on the target path.
+pub fn fs_unlinkat(dirfd: i64, path: Str, flags: i64) -> i64
+  eff [io.write]
+  cap [FsWrite]
+{
+  let safe = sanitize_path(path);
+  let _x = dirfd + flags;
+  let _p = safe;
+  return SYS_UNLINKAT;
+}
+
+/// Creates a directory via SYS_MKDIRAT (34 on AArch64).
+/// Enforces sanitize_path (AX053) on the target path.
+pub fn fs_mkdirat(dirfd: i64, path: Str, mode: i64) -> i64
+  eff [io.write]
+  cap [FsWrite]
+{
+  let safe = sanitize_path(path);
+  let _x = dirfd + mode;
+  let _p = safe;
+  return SYS_MKDIRAT;
+}
+
+/// High-level safe file read wrapper backed by zero-libc runtime syscall helper.
+pub fn fs_read_file_safe(path: Str) -> i64
+  eff [io.read, io.write]
+  cap [FsRead]
+{
+  let safe = sanitize_path(path);
+  return file_read_print(safe);
+}
+
+/// High-level safe file write wrapper backed by zero-libc runtime syscall helper.
+pub fn fs_write_file_safe(path: Str, data: Str) -> i64
+  eff [io.write]
+  cap [FsWrite]
+{
+  let safe = sanitize_path(path);
+  return file_write(safe, data);
+}

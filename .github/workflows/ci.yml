@@ -88,7 +88,12 @@ jobs:
           EOF
           PATH=/nonexistent ./axiom build /tmp/v6_a64.ax -o artifacts/v6_lang_arm64 --target arm64 --codeinfo artifacts/v6a64.md
           PATH=/nonexistent ./axiom build examples/axfm_gui.ax -o artifacts/axfm_a64 --target arm64 --codeinfo artifacts/axfm_a64.md
+          PATH=/nonexistent ./axiom build examples/axfm_gui.ax -o artifacts/libaxfm.so --target arm64 --shared --codeinfo artifacts/libaxfm.md
+          PATH=/nonexistent ./axiom build examples/custom_lib.ax -o artifacts/libcustom_a64.so --target arm64 --shared --codeinfo artifacts/libcustom.md
           test "$(stat -c%s artifacts/axfm_a64)" -gt 4096
+          readelf -h artifacts/libaxfm.so | grep -q "DYN (Shared object file)"
+          readelf --dyn-syms artifacts/libaxfm.so | grep -q "ax_fb_render"
+          readelf --dyn-syms artifacts/libcustom_a64.so | grep -q "ax_mul_add"
           artifacts/demo_x64 | grep -q "Hello directly from pure x86-64 machine code!"
           readelf --debug-dump=decodedline artifacts/demo_dbg | grep -q "source.ax"
           readelf -h artifacts/demo_a64 | grep -q "Machine:.*AArch64"
@@ -128,7 +133,7 @@ jobs:
 
       - name: Execute emitted ARM64 ELF64 binaries NATIVELY (zero QEMU!)
         run: |
-          chmod +x artifacts/demo_a64 artifacts/cteq_arm64 artifacts/v6_lang_arm64 artifacts/axfm_a64
+          chmod +x artifacts/demo_a64 artifacts/cteq_arm64 artifacts/v6_lang_arm64 artifacts/axfm_a64 artifacts/libaxfm.so artifacts/libcustom_a64.so
           OUT1=$(./artifacts/demo_a64)
           echo "demo_a64 output: $OUT1"
           echo "$OUT1" | grep -q "Hello directly from pure"
@@ -138,20 +143,60 @@ jobs:
           OUT3=$(./artifacts/v6_lang_arm64)
           echo "v6_lang_arm64 output: $OUT3"
           test "$OUT3" = $'12\n30\n77\n88\n42'
-          ls -lh artifacts/axfm_a64
+          ls -lh artifacts/axfm_a64 artifacts/libaxfm.so artifacts/libcustom_a64.so
           test "$(stat -c%s artifacts/axfm_a64)" -gt 4096
           python3 - << 'PY'
-          import subprocess, hashlib, struct
+          import subprocess, hashlib, struct, ctypes
+          # 1. Standalone 480x800 default live-FS + touch + HEX + THEME + Q
           r = subprocess.run(["./artifacts/axfm_a64"], input=b"T 100 240\nT 420 122\nT 360 28\nQ\n", capture_output=True, timeout=15)
           assert r.returncode == 0, f"axfm_a64 exited {r.returncode}"
           assert len(r.stdout) == 4 * 1536000, f"got {len(r.stdout)} bytes, want 6144000"
           frames = [r.stdout[i*1536000:(i+1)*1536000] for i in range(4)]
           hashes = [hashlib.sha256(f).hexdigest()[:16] for f in frames]
-          print("axfm_a64 native ARM64 frame hashes:", hashes)
+          print("axfm_a64 native ARM64 480x800 hashes:", hashes)
           assert len(set(hashes)) == 4, "frames did not change on touch!"
           assert struct.unpack_from("<I", frames[0], (700*480+4)*4)[0] == 0xff0d1117
           assert struct.unpack_from("<I", frames[3], (700*480+4)*4)[0] == 0xfff6f8fa
-          print("axfm_a64 native ARM64 480x800 ARGB8888 pipe + touch + Q exit PASSED!")
+          # 2. Standalone dynamic 1080x2400 (scale=3) + --root + drag M
+          r2 = subprocess.run(["./artifacts/axfm_a64", "--fb", "1080", "2400", "--root", "."], input=b"T 200 600\nM 200 400\nU\nQ\n", capture_output=True, timeout=15)
+          sz = 1080 * 2400 * 4
+          assert r2.returncode == 0 and len(r2.stdout) == 3 * sz
+          print("axfm_a64 native ARM64 1080x2400 dynamic resolution + drag PASSED!")
+          # 3. Zero-copy ET_DYN libaxfm.so dlopen + stride-aware render + dirty-rect 0-redraw check!
+          lib = ctypes.CDLL("./artifacts/libaxfm.so")
+          lib.ax_fb_init.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_char_p]
+          lib.ax_fb_init.restype = ctypes.c_int
+          lib.ax_fb_touch.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int]
+          lib.ax_fb_touch.restype = ctypes.c_int
+          lib.ax_fb_render.argtypes = [ctypes.c_void_p, ctypes.c_int]
+          lib.ax_fb_render.restype = ctypes.c_int
+          assert lib.ax_fb_init(1080, 2400, b".") == 0
+          stride = 1080 * 4 + 64  # intentionally padded stride to verify stride_bytes!
+          buf = (ctypes.c_uint8 * (stride * 2400))()
+          assert lib.ax_fb_render(buf, stride) == 1, "initial dirty render should return 1"
+          assert lib.ax_fb_render(buf, stride) == 0, "static frame MUST draw 0 pixels (return 0)!"
+          assert lib.ax_fb_touch(0, 200, 600) == 0
+          assert lib.ax_fb_render(buf, stride) == 1, "row tap must mark dirty and redraw"
+          assert lib.ax_fb_touch(5, 0, 0) == 0  # theme toggle
+          assert lib.ax_fb_render(buf, stride) == 1
+          px_light = struct.unpack_from("<I", buf, 2000 * stride + 4 * 4)[0]
+          assert px_light == 0xfff6f8fa, f"expected light bg with padded stride, got {hex(px_light)}"
+          print("libaxfm.so native ARM64 zero-copy ET_DYN + padded stride + dirty-rect PASSED!")
+          # 4. Custom user ARM64 shared library (examples/custom_lib.ax) executed natively!
+          clib = ctypes.CDLL("./artifacts/libcustom_a64.so")
+          for nm in ("ax_add", "ax_mul_add", "ax_scaled_sq", "ax_max2", "ax_mix"):
+              getattr(clib, nm).restype = ctypes.c_int64
+          clib.ax_add.argtypes = [ctypes.c_int64, ctypes.c_int64]
+          clib.ax_mul_add.argtypes = [ctypes.c_int64, ctypes.c_int64, ctypes.c_int64]
+          clib.ax_scaled_sq.argtypes = [ctypes.c_int64]
+          clib.ax_max2.argtypes = [ctypes.c_int64, ctypes.c_int64]
+          clib.ax_mix.argtypes = [ctypes.c_int64, ctypes.c_int64, ctypes.c_int64]
+          assert clib.ax_add(19, 23) == 42
+          assert clib.ax_mul_add(6, 7, 100) == 142
+          assert clib.ax_scaled_sq(9) == 810
+          assert clib.ax_max2(12, 55) == 55 and clib.ax_max2(99, 17) == 99
+          assert clib.ax_mix(10, 20, 5) == ((10 + 20) * 5) % 97
+          print("libcustom_a64.so native ARM64 custom library PASSED!")
           PY
           echo "Native ARM64 silicon execution completed with zero QEMU!"
 
